@@ -189,11 +189,21 @@ All endpoints return JSON unless otherwise noted. No authentication is required.
   "photo_count": 312,
   "last_sync_completed_at": "2026-06-29T12:00:00+00:00",
   "last_sync_photos_processed": 312,
+  "last_sync_photos_skipped": 1,
+  "last_sync_skipped_files": [
+    {"source_path": "/srv/photos/2026/IMG_0412.HEIC", "error": "UnidentifiedImageError"}
+  ],
   "sync_running": false
 }
 ```
 
-`last_sync_completed_at` and `last_sync_photos_processed` are `null` until the first sync completes.
+`last_sync_completed_at`, `last_sync_photos_processed` and `last_sync_photos_skipped` are `null`
+until the first sync completes, and `last_sync_skipped_files` is `[]`.
+
+`last_sync_photos_skipped` counts every file the most recent sync discovered but could not
+open. `last_sync_skipped_files` lists up to 10 of them (the last ones encountered), each with
+its path and the exception type. A skipped file is retried on the next sync. The log line
+`Skipping file during sync` carries the full traceback.
 Sync state is in-memory and resets to `null` on process restart.
 
 #### `GET /config` example response

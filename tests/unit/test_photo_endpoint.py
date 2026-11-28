@@ -1,9 +1,11 @@
 """Photo endpoint tests."""
 
 import io
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -301,6 +303,37 @@ def test_thumbnail_returns_image_response(tmp_path: Path) -> None:
         assert response.headers["content-type"] == "image/jpeg"
         assert response.headers["cache-control"] == "public, max-age=86400, immutable"
         assert len(response.content) > 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+def test_thumbnail_returns_jpeg_for_heic_photo(
+    tmp_path: Path, make_heic: Callable[[Path, tuple[int, int]], Path]
+) -> None:
+    photo_path = make_heic(tmp_path / "IMG_0001.HEIC", (800, 600))
+
+    photo = Photo(
+        id="hash-heic",
+        library_id="default",
+        source_path=photo_path,
+        content_hash="hash-heic",
+        file_size=photo_path.stat().st_size,
+        width=800,
+        height=600,
+        image_format="HEIF",
+        modified_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    app.dependency_overrides[get_photo_service] = lambda: StubPhotoService(photo_by_id=photo)
+
+    try:
+        response = TestClient(app).get("/photos/hash-heic/thumbnail")
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/jpeg"
+        with Image.open(io.BytesIO(response.content)) as thumbnail:
+            assert thumbnail.format == "JPEG"
+            assert thumbnail.size == (400, 300)
     finally:
         app.dependency_overrides.clear()
 

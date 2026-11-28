@@ -1,6 +1,8 @@
 """Photo synchronization service."""
 
+from collections import deque
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from frameflow.infrastructure.logging import get_logger
@@ -9,6 +11,25 @@ from frameflow.providers import FileCandidate
 from frameflow.storage import PhotoRepository
 
 _logger = get_logger("frameflow.scanning.synchronizer")
+
+MAX_SKIPPED_FILES_REPORTED = 10
+
+
+@dataclass(frozen=True)
+class SkippedFile:
+    """A discovered file that could not be synchronized."""
+
+    source_path: Path
+    error: str
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """Outcome of a single synchronization run."""
+
+    processed: int
+    skipped_count: int = 0
+    skipped_files: list[SkippedFile] = field(default_factory=list)
 
 
 class PhotoSynchronizer:
@@ -22,13 +43,16 @@ class PhotoSynchronizer:
         self._repository = repository
         self._extractor = extractor
 
-    def sync(self, candidates: Iterable[FileCandidate]) -> int:
+    def sync(self, candidates: Iterable[FileCandidate]) -> SyncResult:
         """Synchronize all discovered photo candidates.
 
-        Returns the number of successfully processed photos. Files that cannot
-        be read or identified are skipped and do not affect the remaining sync.
+        Files that cannot be read or identified are skipped and do not affect the
+        remaining sync. The result counts every skipped file and keeps the most
+        recent MAX_SKIPPED_FILES_REPORTED of them.
         """
         processed = 0
+        skipped_count = 0
+        skipped_files: deque[SkippedFile] = deque(maxlen=MAX_SKIPPED_FILES_REPORTED)
         current_paths: set[Path] = set()
 
         for candidate in candidates:
@@ -37,7 +61,11 @@ class PhotoSynchronizer:
                 photo = self._extractor.extract(candidate)
                 self._repository.upsert(photo)
                 processed += 1
-            except OSError:
+            except OSError as exc:
+                skipped_count += 1
+                skipped_files.append(
+                    SkippedFile(source_path=candidate.path, error=type(exc).__name__)
+                )
                 _logger.warning(
                     "Skipping file during sync: %s",
                     candidate.path,
@@ -49,4 +77,8 @@ class PhotoSynchronizer:
         if missing_paths:
             _logger.warning("Marked %d photo(s) as unavailable", len(missing_paths))
 
-        return processed
+        return SyncResult(
+            processed=processed,
+            skipped_count=skipped_count,
+            skipped_files=list(skipped_files),
+        )

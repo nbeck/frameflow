@@ -6,6 +6,24 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ## [Unreleased]
 
+### Added
+
+- HEIC/HEIF photos (for example an iPhone library) now sync and enter rotation. Decoding uses
+  the new `pillow-heif` dependency. Thumbnails for HEIC photos are returned as JPEG.
+- `GET /status` reports files the last sync could not open: `last_sync_photos_skipped` (count)
+  and `last_sync_skipped_files` (up to 10 entries with `source_path` and `error`). Both fields
+  are additive; existing fields are unchanged.
+- Operations: third-party licensing note for the libraries bundled with `pillow-heif`
+  (`docs/operations/deployment.md`).
+
+### Known limitations
+
+- Display endpoints (`/displays/{display_id}/photo` and `/photos/next`) still serve HEIC
+  originals as they are, which display clients may not render, until #104 adds display JPEGs.
+  Do not point a physical display at a HEIC library before #104 ships.
+- Sync reads only the image header. A HEIC file whose image data is cut off still syncs and
+  fails only when decoded; #104 handles decode failures.
+
 ## [1.1.0] - 2026-06-30
 
 ### Added
