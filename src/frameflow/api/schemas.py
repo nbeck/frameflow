@@ -18,6 +18,13 @@ class PhotoSummary(BaseModel):
     source_path: str
 
 
+class SkippedFileSummary(BaseModel):
+    """A file the most recent sync could not read, as reported by GET /status."""
+
+    source_path: str
+    error: str
+
+
 class StatusResponse(BaseModel):
     """Response model for GET /status."""
 
@@ -27,6 +34,8 @@ class StatusResponse(BaseModel):
     photo_count: int
     last_sync_completed_at: str | None
     last_sync_photos_processed: int | None
+    last_sync_photos_skipped: int | None
+    last_sync_skipped_files: list[SkippedFileSummary]
     sync_running: bool
 
 

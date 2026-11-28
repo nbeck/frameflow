@@ -8,7 +8,10 @@ from pathlib import Path
 from PIL import Image
 
 from frameflow.domain import Photo
+from frameflow.metadata.formats import register_image_formats
 from frameflow.providers import FileCandidate
+
+register_image_formats()
 
 
 class MetadataExtractor:

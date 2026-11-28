@@ -2,11 +2,15 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from frameflow.metadata import MetadataExtractor
 from frameflow.providers import FileCandidate
 from frameflow.scanning import PhotoScanner
 from frameflow.services import PhotoSynchronizer
 from frameflow.storage import PhotoRepository, initialize_database
+
+pytestmark = pytest.mark.unit
 
 
 class FakeProvider:
@@ -48,6 +52,9 @@ def test_photo_scanner_runs_scan(tmp_path: Path) -> None:
             synchronizer=synchronizer,
         )
 
-        assert scanner.scan() == 1
+        result = scanner.scan()
+
+        assert result.processed == 1
+        assert result.skipped_count == 0
     finally:
         database.close()

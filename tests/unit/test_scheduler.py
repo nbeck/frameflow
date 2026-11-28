@@ -1,16 +1,18 @@
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from frameflow.scanning import ScanScheduler, SyncAlreadyRunningError, SyncState
+from frameflow.services import SkippedFile, SyncResult
 
 pytestmark = pytest.mark.unit
 
 
 def test_scheduler_runs_scan() -> None:
     scanner = Mock()
-    scanner.scan.return_value = 42
+    scanner.scan.return_value = SyncResult(processed=42)
 
     scheduler = ScanScheduler(scanner)
 
@@ -19,7 +21,7 @@ def test_scheduler_runs_scan() -> None:
 
 def test_run_once_updates_sync_state() -> None:
     scanner = Mock()
-    scanner.scan.return_value = 7
+    scanner.scan.return_value = SyncResult(processed=7)
     state = SyncState()
 
     scheduler = ScanScheduler(scanner, sync_state=state)
@@ -33,7 +35,7 @@ def test_run_once_updates_sync_state() -> None:
 def test_run_once_records_completion_timestamp() -> None:
     before = datetime.now(UTC)
     scanner = Mock()
-    scanner.scan.return_value = 0
+    scanner.scan.return_value = SyncResult(processed=0)
     state = SyncState()
 
     ScanScheduler(scanner, sync_state=state).run_once()
@@ -44,7 +46,7 @@ def test_run_once_records_completion_timestamp() -> None:
 
 def test_sync_running_false_after_completion() -> None:
     scanner = Mock()
-    scanner.scan.return_value = 0
+    scanner.scan.return_value = SyncResult(processed=0)
     state = SyncState()
 
     ScanScheduler(scanner, sync_state=state).run_once()
@@ -57,12 +59,14 @@ def test_sync_state_starts_empty() -> None:
 
     assert state.last_sync_completed_at is None
     assert state.last_sync_photos_processed is None
+    assert state.last_sync_photos_skipped is None
+    assert state.last_sync_skipped_files == []
     assert state.sync_running is False
 
 
 def test_scheduler_uses_private_state_when_none_provided() -> None:
     scanner = Mock()
-    scanner.scan.return_value = 3
+    scanner.scan.return_value = SyncResult(processed=3)
 
     scheduler = ScanScheduler(scanner)
     result = scheduler.run_once()
@@ -106,7 +110,7 @@ def test_run_once_raises_when_already_running() -> None:
 
 def test_lock_released_after_successful_run() -> None:
     scanner = Mock()
-    scanner.scan.return_value = 1
+    scanner.scan.return_value = SyncResult(processed=1)
     scheduler = ScanScheduler(scanner)
 
     scheduler.run_once()
@@ -117,7 +121,7 @@ def test_lock_released_after_successful_run() -> None:
 
 def test_lock_released_after_failed_run() -> None:
     scanner = Mock()
-    scanner.scan.side_effect = [RuntimeError("fail"), 3]
+    scanner.scan.side_effect = [RuntimeError("fail"), SyncResult(processed=3)]
     state = SyncState()
     scheduler = ScanScheduler(scanner, sync_state=state)
 
@@ -128,3 +132,33 @@ def test_lock_released_after_failed_run() -> None:
 
     assert result == 3
     assert state.last_sync_completed_at is not None
+
+
+def test_run_once_records_skipped_files() -> None:
+    skipped = [SkippedFile(source_path=Path("/photos/bad.heic"), error="UnidentifiedImageError")]
+    scanner = Mock()
+    scanner.scan.return_value = SyncResult(processed=4, skipped_count=1, skipped_files=skipped)
+    state = SyncState()
+
+    result = ScanScheduler(scanner, sync_state=state).run_once()
+
+    assert result == 4
+    assert state.last_sync_photos_skipped == 1
+    assert state.last_sync_skipped_files == skipped
+
+
+def test_run_once_clears_skipped_files_from_previous_run() -> None:
+    skipped = [SkippedFile(source_path=Path("/photos/bad.heic"), error="UnidentifiedImageError")]
+    scanner = Mock()
+    scanner.scan.side_effect = [
+        SyncResult(processed=4, skipped_count=1, skipped_files=skipped),
+        SyncResult(processed=5),
+    ]
+    state = SyncState()
+    scheduler = ScanScheduler(scanner, sync_state=state)
+
+    scheduler.run_once()
+    scheduler.run_once()
+
+    assert state.last_sync_photos_skipped == 0
+    assert state.last_sync_skipped_files == []

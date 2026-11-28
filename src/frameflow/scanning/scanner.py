@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 
 from frameflow.providers import FileCandidate, FileProvider
-from frameflow.services import PhotoSynchronizer
+from frameflow.services import PhotoSynchronizer, SyncResult
 
 
 class PhotoScanner:
@@ -17,7 +17,7 @@ class PhotoScanner:
         self._provider = provider
         self._synchronizer = synchronizer
 
-    def scan(self) -> int:
+    def scan(self) -> SyncResult:
         """Run a single scan."""
 
         candidates: Iterable[FileCandidate] = self._provider.discover()

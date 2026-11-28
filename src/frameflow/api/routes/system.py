@@ -11,7 +11,12 @@ from frameflow.api.dependencies import (
     get_settings,
     get_sync_state,
 )
-from frameflow.api.schemas import ConfigResponse, StatusResponse, SyncResponse
+from frameflow.api.schemas import (
+    ConfigResponse,
+    SkippedFileSummary,
+    StatusResponse,
+    SyncResponse,
+)
 from frameflow.config import Settings
 from frameflow.infrastructure.logging import get_logger
 from frameflow.providers.local import SUPPORTED_IMAGE_EXTENSIONS
@@ -46,6 +51,11 @@ def status(
             else None
         ),
         last_sync_photos_processed=sync_state.last_sync_photos_processed,
+        last_sync_photos_skipped=sync_state.last_sync_photos_skipped,
+        last_sync_skipped_files=[
+            SkippedFileSummary(source_path=str(skipped.source_path), error=skipped.error)
+            for skipped in sync_state.last_sync_skipped_files
+        ],
         sync_running=sync_state.sync_running,
     )
 

@@ -1,10 +1,11 @@
 """Background scan scheduler."""
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from frameflow.scanning.scanner import PhotoScanner
+from frameflow.services import SkippedFile
 
 
 class SyncAlreadyRunningError(Exception):
@@ -17,6 +18,8 @@ class SyncState:
 
     last_sync_completed_at: datetime | None = None
     last_sync_photos_processed: int | None = None
+    last_sync_photos_skipped: int | None = None
+    last_sync_skipped_files: list[SkippedFile] = field(default_factory=list)
     sync_running: bool = False
 
 
@@ -38,11 +41,13 @@ class ScanScheduler:
             raise SyncAlreadyRunningError("Sync already in progress.")
         try:
             self._state.sync_running = True
-            count = self._scanner.scan()
+            result = self._scanner.scan()
         finally:
             self._state.sync_running = False
             self._lock.release()
 
         self._state.last_sync_completed_at = datetime.now(UTC)
-        self._state.last_sync_photos_processed = count
-        return count
+        self._state.last_sync_photos_processed = result.processed
+        self._state.last_sync_photos_skipped = result.skipped_count
+        self._state.last_sync_skipped_files = result.skipped_files
+        return result.processed

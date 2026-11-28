@@ -12,7 +12,10 @@ from PIL import Image
 from frameflow.api.dependencies import get_photo_service
 from frameflow.api.schemas import PhotoSummary
 from frameflow.infrastructure.logging import get_logger
+from frameflow.metadata import register_image_formats
 from frameflow.services import PhotoService
+
+register_image_formats()
 
 _logger = get_logger("frameflow.api")
 

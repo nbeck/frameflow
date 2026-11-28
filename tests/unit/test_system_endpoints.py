@@ -16,6 +16,7 @@ from frameflow.api.dependencies import (
 from frameflow.config import Settings
 from frameflow.domain import Photo
 from frameflow.scanning import SyncAlreadyRunningError, SyncState
+from frameflow.services import SkippedFile
 
 
 class StubPhotoService:
@@ -143,6 +144,8 @@ def test_status_sync_fields_null_before_first_sync(tmp_path: Path) -> None:
 
         assert body["last_sync_completed_at"] is None
         assert body["last_sync_photos_processed"] is None
+        assert body["last_sync_photos_skipped"] is None
+        assert body["last_sync_skipped_files"] == []
         assert body["sync_running"] is False
     finally:
         app.dependency_overrides.clear()
@@ -164,6 +167,31 @@ def test_status_reflects_completed_sync(tmp_path: Path) -> None:
         assert body["last_sync_completed_at"] == completed_at.isoformat()
         assert body["last_sync_photos_processed"] == 42
         assert body["sync_running"] is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+def test_status_reports_skipped_files(tmp_path: Path) -> None:
+    skipped_path = tmp_path / "IMG_0001.HEIC"
+    state = SyncState(
+        last_sync_completed_at=datetime(2026, 6, 29, 10, 0, 0, tzinfo=UTC),
+        last_sync_photos_processed=3,
+        last_sync_photos_skipped=1,
+        last_sync_skipped_files=[
+            SkippedFile(source_path=skipped_path, error="UnidentifiedImageError")
+        ],
+    )
+    _override(settings=Settings(photo_library=str(tmp_path)), sync_state=state)
+
+    try:
+        body = TestClient(app).get("/status").json()
+
+        assert body["last_sync_photos_processed"] == 3
+        assert body["last_sync_photos_skipped"] == 1
+        assert body["last_sync_skipped_files"] == [
+            {"source_path": str(skipped_path), "error": "UnidentifiedImageError"}
+        ]
     finally:
         app.dependency_overrides.clear()
 
