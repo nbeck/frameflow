@@ -1,0 +1,18 @@
+# Keep the Docker build context to what the image needs. README.md and LICENSE are needed
+# by the project build and must not be excluded.
+.git
+.github
+.venv
+.review
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+**/__pycache__
+**/*.pyc
+data
+site
+photos
+.env
+*.db

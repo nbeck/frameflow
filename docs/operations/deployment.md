@@ -34,6 +34,17 @@ Back up:
 
 Generated derivatives can be rebuilt, but backing them up may reduce recovery time.
 
+## Supported runtime
+
+FrameFlow is not deployed to production yet. The Docker image is the reference runtime:
+it runs Python 3.14 (`python:3.14-slim`) with the dependency versions pinned in `uv.lock`,
+on linux/amd64 and linux/arm64. CI tests Python 3.12, 3.13 and 3.14, but 3.14 is the
+version to run in production. When you deploy, record the host and image tag here.
+
+The image runs as the non-root `frameflow` user. At startup, `FRAMEFLOW_PHOTO_LIBRARY` must
+point at an existing directory (mount your library there), and `FRAMEFLOW_DATABASE_PATH`
+must be on a path the `frameflow` user can write (mount a volume for it).
+
 ## Third-party licensing
 
 HEIC/HEIF support comes from the `pillow-heif` package. Its binary wheels bundle native
