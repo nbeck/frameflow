@@ -12,12 +12,81 @@ permissions:
 
 jobs:
   build:
+    name: build (${{ matrix.platform }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - linux/amd64
+          - linux/arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+        if: matrix.platform != 'linux/amd64'
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
+          platforms: ${{ matrix.platform }}
           push: false
           tags: frameflow/frameflow:ci
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+  smoke-test:
+    name: smoke test (linux/amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: frameflow/frameflow:smoke
+          cache-from: type=gha,scope=linux/amd64
+
+      - name: Report image size
+        run: |
+          size=$(docker image inspect frameflow/frameflow:smoke --format '{{.Size}}')
+          echo "Image size: ${size} bytes ($((size / 1024 / 1024)) MiB)"
+
+      - name: Report base branch image size
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --depth=1 origin "${{ github.base_ref }}"
+          mkdir -p /tmp/base
+          git archive FETCH_HEAD | tar -x -C /tmp/base
+          docker buildx build --load -q -t frameflow/frameflow:base /tmp/base > /dev/null
+          size=$(docker image inspect frameflow/frameflow:base --format '{{.Size}}')
+          echo "Base branch (${{ github.base_ref }}) image size: ${size} bytes ($((size / 1024 / 1024)) MiB)"
+
+      - name: Run container and wait for healthy
+        run: |
+          # Startup validation (config/loader.py validate_settings) requires the photo library
+          # to exist as a directory. The database path's parent must not be a file; it is
+          # created on first use, so it is placed under the world-writable /tmp.
+          docker run -d --name frameflow-smoke \
+            --tmpfs /photos \
+            -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
+            -e FRAMEFLOW_DATABASE_PATH=/tmp/frameflow/frameflow.db \
+            frameflow/frameflow:smoke
+          for attempt in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' frameflow-smoke)
+            echo "health: ${status}"
+            if [ "${status}" = "healthy" ]; then break; fi
+            if [ "${status}" = "unhealthy" ]; then break; fi
+            sleep 2
+          done
+          docker logs frameflow-smoke
+          test "${status}" = "healthy"
+
+      - name: Check non-root user
+        run: |
+          user=$(docker exec frameflow-smoke id -un)
+          echo "Container user: ${user}"
+          test "${user}" = "frameflow"
+          docker exec frameflow-smoke python -c "import sys, pillow_heif, PIL; print(sys.version.split()[0], 'Pillow', PIL.__version__, 'pillow-heif', pillow_heif.__version__)"

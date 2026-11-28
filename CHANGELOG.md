@@ -16,6 +16,22 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 - Operations: third-party licensing note for the libraries bundled with `pillow-heif`
   (`docs/operations/deployment.md`).
 
+### Changed
+
+- Docker image: Python 3.12 → 3.14 (`python:3.14-slim`). The image now installs the exact
+  dependency versions in `uv.lock` with uv, in a two-stage build that keeps uv out of the
+  final image. It still runs as the non-root `frameflow` user with the same HEALTHCHECK.
+- CI installs from `uv.lock` (`uv sync --locked`) instead of resolving the newest versions
+  with pip, and tests Python 3.12, 3.13 and 3.14.
+- The Docker workflow builds linux/amd64 and linux/arm64, and smoke-tests the amd64 image
+  (healthy, non-root user, image size).
+- Dependabot updates Python dependencies through the `uv` ecosystem, so its PRs update
+  `uv.lock`.
+- GitHub Actions: `actions/checkout` v7, `actions/setup-python` v7,
+  `docker/setup-buildx-action` v4, `docker/build-push-action` v7 (Node 24 runtimes).
+- Operations: `docs/operations/deployment.md` names the Docker image as the supported
+  runtime.
+
 ### Known limitations
 
 - Display endpoints (`/displays/{display_id}/photo` and `/photos/next`) still serve HEIC
