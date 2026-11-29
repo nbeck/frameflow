@@ -8,6 +8,14 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ### Added
 
+- The display endpoint (`GET /displays/{display_id}/photo`) serves a display JPEG for every
+  source format (JPEG, PNG, WebP, HEIC/HEIF): longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE`
+  (default 1920) with EXIF orientation applied. JPEGs are cached under
+  `FRAMEFLOW_GENERATED_PATH` (default `data/generated`, must be outside the photo library) and
+  regenerated if deleted. Originals are never modified. `X-Photo-Id` and `Cache-Control` are
+  unchanged.
+- `GET /status` reports `display_failures`: photos that could not be decoded for display
+  (`photo_id`, `source_path`, `error`). Additive field.
 - HEIC/HEIF photos (for example an iPhone library) now sync and enter rotation. Decoding uses
   the new `pillow-heif` dependency. Thumbnails for HEIC photos are returned as JPEG.
 - `GET /status` reports files the last sync could not open: `last_sync_photos_skipped` (count)
@@ -18,6 +26,14 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ### Changed
 
+- Docker image: declares `VOLUME /app/data`, owned by the `frameflow` user, so the default
+  database (`data/frameflow.db`) and generated files (`data/generated`) are writable in the
+  container. Mount persistent storage there (`docs/operations/deployment.md`).
+- The display endpoint sends `Content-Disposition: inline` (it was `attachment`).
+- The display endpoint and `GET /photos/next` skip a photo whose file is missing (marking it
+  unavailable) and serve the next eligible photo. The display endpoint also skips photos that
+  cannot be decoded. They answer 503 / 404 only when no photo can be served; the display
+  endpoint no longer returns `404 Photo file not found`.
 - Docker image: Python 3.12 → 3.14 (`python:3.14-slim`). The image now installs the exact
   dependency versions in `uv.lock` with uv, in a two-stage build that keeps uv out of the
   final image. It still runs as the non-root `frameflow` user with the same HEALTHCHECK.

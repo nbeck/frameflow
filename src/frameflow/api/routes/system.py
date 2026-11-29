@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 
 from frameflow.api.dependencies import (
+    get_display_failures,
     get_photo_service,
     get_scan_scheduler,
     get_settings,
@@ -13,11 +14,13 @@ from frameflow.api.dependencies import (
 )
 from frameflow.api.schemas import (
     ConfigResponse,
+    DisplayFailureSummary,
     SkippedFileSummary,
     StatusResponse,
     SyncResponse,
 )
 from frameflow.config import Settings
+from frameflow.derivatives import DisplayFailures
 from frameflow.infrastructure.logging import get_logger
 from frameflow.providers.local import SUPPORTED_IMAGE_EXTENSIONS
 from frameflow.scanning import ScanScheduler, SyncAlreadyRunningError, SyncState
@@ -33,18 +36,20 @@ def status(
     photo_service: Annotated[PhotoService, Depends(get_photo_service)],
     settings: Annotated[Settings, Depends(get_settings)],
     sync_state: Annotated[SyncState, Depends(get_sync_state)],
+    display_failures: Annotated[DisplayFailures, Depends(get_display_failures)],
 ) -> StatusResponse:
     """Return API status and runtime health indicators."""
 
     library_path = settings.photo_library
     library_exists = Path(library_path).is_dir()
-    photo_count = len(photo_service.list_photos())
+    photos = photo_service.list_photos()
+    photo_ids = {photo.id for photo in photos}
 
     return StatusResponse(
         status="ok",
         library_path=library_path,
         library_exists=library_exists,
-        photo_count=photo_count,
+        photo_count=len(photos),
         last_sync_completed_at=(
             sync_state.last_sync_completed_at.isoformat()
             if sync_state.last_sync_completed_at
@@ -57,6 +62,16 @@ def status(
             for skipped in sync_state.last_sync_skipped_files
         ],
         sync_running=sync_state.sync_running,
+        # Only photos still in the library: a deleted or replaced file drops off.
+        display_failures=[
+            DisplayFailureSummary(
+                photo_id=failure.photo_id,
+                source_path=str(failure.source_path),
+                error=failure.error,
+            )
+            for failure in display_failures.snapshot()
+            if failure.photo_id in photo_ids
+        ],
     )
 
 

@@ -42,6 +42,11 @@ WORKDIR /app
 RUN addgroup --system frameflow \
     && adduser --system --ingroup frameflow frameflow
 
+# Writable data directory for the default paths: data/frameflow.db and data/generated (display
+# JPEGs) resolve under /app/data. VOLUME comes after the chown so the ownership is kept.
+RUN mkdir -p /app/data && chown frameflow:frameflow /app/data
+VOLUME /app/data
+
 COPY --from=builder /app/.venv /app/.venv
 
 USER frameflow

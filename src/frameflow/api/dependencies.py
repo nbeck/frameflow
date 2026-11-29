@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from frameflow.config import Settings, load_settings
+from frameflow.derivatives import DisplayFailures, DisplayImageCache
 from frameflow.history import RotationHistoryRepository
 from frameflow.rotation import RotationEngine
 from frameflow.scanning import ScanScheduler, SyncState
@@ -31,6 +32,24 @@ def get_database_connection() -> sqlite3.Connection:
     return initialize_database(database_path)
 
 
+@lru_cache
+def get_display_image_cache() -> DisplayImageCache:
+    """Return the shared display JPEG cache."""
+
+    settings = get_settings()
+    return DisplayImageCache(
+        root=Path(settings.generated_path),
+        max_edge=settings.display_max_edge,
+    )
+
+
+@lru_cache
+def get_display_failures() -> DisplayFailures:
+    """Return the shared in-memory record of display JPEG failures."""
+
+    return DisplayFailures()
+
+
 def get_photo_service() -> PhotoService:
     """Return the photo service."""
 
@@ -39,6 +58,8 @@ def get_photo_service() -> PhotoService:
         photo_repository=PhotoRepository(connection),
         history_repository=RotationHistoryRepository(connection),
         selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=get_display_image_cache(),
+        display_failures=get_display_failures(),
     )
 
 

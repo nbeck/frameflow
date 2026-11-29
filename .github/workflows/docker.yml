@@ -67,12 +67,11 @@ jobs:
       - name: Run container and wait for healthy
         run: |
           # Startup validation (config/loader.py validate_settings) requires the photo library
-          # to exist as a directory. The database path's parent must not be a file; it is
-          # created on first use, so it is placed under the world-writable /tmp.
+          # to exist as a directory. The database and generated files use their defaults
+          # (data/frameflow.db and data/generated), under the image's /app/data volume.
           docker run -d --name frameflow-smoke \
-            --tmpfs /photos \
+            --tmpfs /photos:rw,mode=1777 \
             -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
-            -e FRAMEFLOW_DATABASE_PATH=/tmp/frameflow/frameflow.db \
             frameflow/frameflow:smoke
           for attempt in $(seq 1 30); do
             status=$(docker inspect --format '{{.State.Health.Status}}' frameflow-smoke)
@@ -90,3 +89,34 @@ jobs:
           echo "Container user: ${user}"
           test "${user}" = "frameflow"
           docker exec frameflow-smoke python -c "import sys, pillow_heif, PIL; print(sys.version.split()[0], 'Pillow', PIL.__version__, 'pillow-heif', pillow_heif.__version__)"
+
+      - name: Serve a display JPEG
+        run: |
+          # One synthetic JPEG in the library, a manual sync, then the display endpoint. The
+          # container user (frameflow) writes the photo, so this also checks /photos is writable.
+          docker exec frameflow-smoke python -c "from PIL import Image; Image.new('RGB', (2400, 1600), (40, 120, 200)).save('/photos/smoke.jpg')"
+          docker exec -i frameflow-smoke python - <<'PY'
+          import json
+          import pathlib
+          import urllib.request
+
+          base = "http://127.0.0.1:8000"
+          with urllib.request.urlopen(urllib.request.Request(base + "/sync", method="POST")) as r:
+              body = json.load(r)
+          print("sync:", body)
+          assert body["photos_processed"] == 1, body
+
+          # urlopen raises on any non-2xx status.
+          with urllib.request.urlopen(base + "/displays/smoke/photo") as r:
+              content_type = r.headers["Content-Type"]
+              print("display:", r.status, content_type, "X-Photo-Id:", r.headers["X-Photo-Id"])
+              data = r.read()
+          assert r.status == 200, r.status
+          assert content_type == "image/jpeg", content_type
+          assert data[:3] == b"\xff\xd8\xff", data[:3]
+
+          assert pathlib.Path("/app/data/frameflow.db").is_file(), "database not at default path"
+          generated = sorted(pathlib.Path("/app/data/generated").rglob("*.jpg"))
+          print("generated:", [str(path) for path in generated])
+          assert len(generated) == 1, generated
+          PY

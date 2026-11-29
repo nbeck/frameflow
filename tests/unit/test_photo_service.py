@@ -1,11 +1,15 @@
 """Photo service tests."""
 
+import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
+from frameflow.derivatives import DisplayFailures, DisplayImageCache
 from frameflow.domain import Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.rotation import RotationEngine
@@ -14,6 +18,8 @@ from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.storage import PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.unit
+
+HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
 
 def test_photo_service_returns_and_records_next_photo(tmp_path: Path) -> None:
@@ -238,11 +244,11 @@ def test_get_next_photo_is_safe_under_concurrent_requests(tmp_path: Path) -> Non
         database.close()
 
 
-def test_get_next_photo_does_not_record_history_for_missing_file(tmp_path: Path) -> None:
+def test_get_next_photo_skips_missing_file_and_serves_next(tmp_path: Path) -> None:
     # "hash-a" (present) sorts before "hash-z" (missing), so the present photo
     # is selected first and history is recorded. On the second call, "hash-z"
-    # is LRU and selected — but the file is missing so None is returned and
-    # no history entry is created for it.
+    # is LRU and selected, but its file is missing: it is marked unavailable,
+    # gets no history entry, and the next eligible photo ("hash-a") is served.
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         photo_repository = PhotoRepository(database)
@@ -288,14 +294,178 @@ def test_get_next_photo_does_not_record_history_for_missing_file(tmp_path: Path)
         assert first is not None and first.id == "hash-a"
 
         second = service.get_next_photo("kitchen-dakboard")
-        assert second is None
+        assert second is not None and second.id == "hash-a"
 
         history = history_repository.recent_for_client("kitchen-dakboard")
-        assert len(history) == 1
-        assert history[0].photo_id == "hash-a"
+        assert [event.photo_id for event in history] == ["hash-a", "hash-a"]
 
         available = photo_repository.list_all()
         assert len(available) == 1
         assert available[0].id == "hash-a"
+    finally:
+        database.close()
+
+
+def _jpeg_photo(path: Path, photo_id: str) -> Photo:
+    Image.new("RGB", (64, 48), (200, 100, 50)).save(path, format="JPEG")
+    return Photo(id=photo_id, library_id="default", source_path=path, content_hash=photo_id)
+
+
+def _display_service(
+    database: sqlite3.Connection, tmp_path: Path, failures: DisplayFailures | None = None
+) -> PhotoService:
+    return PhotoService(
+        photo_repository=PhotoRepository(database),
+        history_repository=RotationHistoryRepository(database),
+        selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=DisplayImageCache(tmp_path / "generated", 1920),
+        display_failures=failures or DisplayFailures(),
+    )
+
+
+def test_get_next_photo_returns_none_when_every_file_is_missing(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        photo_repository = PhotoRepository(database)
+        history_repository = RotationHistoryRepository(database)
+        for name in ("hash-a", "hash-b"):
+            photo_repository.upsert(
+                Photo(
+                    id=name,
+                    library_id="default",
+                    source_path=tmp_path / f"{name}.jpg",
+                    content_hash=name,
+                )
+            )
+        service = PhotoService(
+            photo_repository=photo_repository,
+            history_repository=history_repository,
+            selection_service=PhotoSelectionService(RotationEngine()),
+        )
+
+        assert service.get_next_photo("kitchen") is None
+        assert photo_repository.list_all() == []
+        assert history_repository.recent_for_client("kitchen") == []
+    finally:
+        database.close()
+
+
+def test_get_next_display_image_skips_missing_file(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        photo_repository = PhotoRepository(database)
+        missing = Photo(
+            id="hash-a",
+            library_id="default",
+            source_path=tmp_path / "gone.jpg",
+            content_hash="hash-a",
+        )
+        good = _jpeg_photo(tmp_path / "good.jpg", "hash-b")
+        photo_repository.upsert(missing)
+        photo_repository.upsert(good)
+        service = _display_service(database, tmp_path)
+
+        served = service.get_next_display_image("kitchen")
+
+        assert served is not None and served.photo.id == "hash-b"
+        assert served.path.is_file() and served.path.is_relative_to(tmp_path / "generated")
+        assert [p.id for p in photo_repository.list_all()] == ["hash-b"]
+        history = RotationHistoryRepository(database).recent_for_client("kitchen")
+        assert [event.photo_id for event in history] == ["hash-b"]
+    finally:
+        database.close()
+
+
+def test_get_next_display_image_skips_undecodable_photo_once(
+    tmp_path: Path, make_data_truncated_heic: HeicFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        photo_repository = PhotoRepository(database)
+        bad_path = make_data_truncated_heic(tmp_path / "bad.heic", (64, 48))
+        bad = Photo(id="hash-a", library_id="default", source_path=bad_path, content_hash="hash-a")
+        good = _jpeg_photo(tmp_path / "good.jpg", "hash-b")
+        photo_repository.upsert(bad)
+        photo_repository.upsert(good)
+        failures = DisplayFailures()
+        service = _display_service(database, tmp_path, failures)
+
+        attempts: list[str] = []
+        original = DisplayImageCache.get_or_create
+
+        def spy(self: DisplayImageCache, photo: Photo) -> Path:
+            attempts.append(photo.id)
+            return original(self, photo)
+
+        monkeypatch.setattr(DisplayImageCache, "get_or_create", spy)
+
+        first = service.get_next_display_image("kitchen")
+        second = service.get_next_display_image("kitchen")
+
+        assert first is not None and first.photo.id == "hash-b"
+        assert second is not None and second.photo.id == "hash-b"
+        assert attempts == ["hash-a", "hash-b", "hash-b"]
+        assert [(f.photo_id, f.error) for f in failures.snapshot()] == [("hash-a", "ValueError")]
+        history = RotationHistoryRepository(database).recent_for_client("kitchen")
+        assert {event.photo_id for event in history} == {"hash-b"}
+        # A decode failure is not a missing file: the photo stays available.
+        assert {p.id for p in photo_repository.list_all()} == {"hash-a", "hash-b"}
+    finally:
+        database.close()
+
+
+def test_get_next_display_image_returns_none_when_only_photo_is_undecodable(
+    tmp_path: Path, make_data_truncated_heic: HeicFactory
+) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        bad_path = make_data_truncated_heic(tmp_path / "bad.heic", (64, 48))
+        PhotoRepository(database).upsert(
+            Photo(id="hash-a", library_id="default", source_path=bad_path, content_hash="hash-a")
+        )
+        failures = DisplayFailures()
+        service = _display_service(database, tmp_path, failures)
+
+        assert service.get_next_display_image("kitchen") is None
+        assert failures.contains("hash-a")
+        assert RotationHistoryRepository(database).recent_for_client("kitchen") == []
+    finally:
+        database.close()
+
+
+def test_get_next_display_image_write_failure_propagates_without_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        PhotoRepository(database).upsert(_jpeg_photo(tmp_path / "good.jpg", "hash-a"))
+        failures = DisplayFailures()
+        service = _display_service(database, tmp_path, failures)
+
+        def fail_replace(src: str, dst: Path) -> None:
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr("frameflow.derivatives.display.os.replace", fail_replace)
+
+        with pytest.raises(OSError):
+            service.get_next_display_image("kitchen")
+
+        assert not failures.contains("hash-a")
+        assert RotationHistoryRepository(database).recent_for_client("kitchen") == []
+    finally:
+        database.close()
+
+
+def test_get_next_display_image_requires_a_cache(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        service = PhotoService(
+            photo_repository=PhotoRepository(database),
+            history_repository=RotationHistoryRepository(database),
+            selection_service=PhotoSelectionService(RotationEngine()),
+        )
+
+        with pytest.raises(RuntimeError, match="display image cache"):
+            service.get_next_display_image("kitchen")
     finally:
         database.close()

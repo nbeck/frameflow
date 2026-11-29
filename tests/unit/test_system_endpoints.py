@@ -8,12 +8,14 @@ from fastapi.testclient import TestClient
 
 from frameflow.api.app import app
 from frameflow.api.dependencies import (
+    get_display_failures,
     get_photo_service,
     get_scan_scheduler,
     get_settings,
     get_sync_state,
 )
 from frameflow.config import Settings
+from frameflow.derivatives import DisplayFailures
 from frameflow.domain import Photo
 from frameflow.scanning import SyncAlreadyRunningError, SyncState
 from frameflow.services import SkippedFile
@@ -312,5 +314,37 @@ def test_config_excludes_internal_runtime_fields() -> None:
         assert "database_path" not in body
         assert "host" not in body
         assert "port" not in body
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+def test_status_display_failures_empty_by_default(tmp_path: Path) -> None:
+    _override(settings=Settings(photo_library=str(tmp_path)))
+    app.dependency_overrides[get_display_failures] = DisplayFailures
+
+    try:
+        body = TestClient(app).get("/status").json()
+        assert body["display_failures"] == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+def test_status_lists_display_failures_for_photos_still_in_library(tmp_path: Path) -> None:
+    present = _make_photo(tmp_path, 1)
+    removed = _make_photo(tmp_path, 2)
+    failures = DisplayFailures()
+    failures.record(present, "ValueError")
+    failures.record(removed, "OSError")
+    app.dependency_overrides[get_photo_service] = lambda: StubPhotoService([present])
+    app.dependency_overrides[get_settings] = lambda: Settings(photo_library=str(tmp_path))
+    app.dependency_overrides[get_display_failures] = lambda: failures
+
+    try:
+        body = TestClient(app).get("/status").json()
+        assert body["display_failures"] == [
+            {"photo_id": "hash-1", "source_path": str(present.source_path), "error": "ValueError"}
+        ]
     finally:
         app.dependency_overrides.clear()

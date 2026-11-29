@@ -11,13 +11,34 @@ FrameFlow is Docker-first.
 
 ## Storage mount
 
-Example mount concept:
+The image declares `VOLUME /app/data`, owned by the `frameflow` user. With the default
+settings, everything FrameFlow writes lands there:
 
-```text
-/opt/frameflow/data -> /data
+| Setting | Default | In the container |
+|---|---|---|
+| `FRAMEFLOW_DATABASE_PATH` | `data/frameflow.db` | `/app/data/frameflow.db` |
+| `FRAMEFLOW_GENERATED_PATH` | `data/generated` | `/app/data/generated/` (display JPEGs) |
+
+Mount persistent storage at `/app/data`, and mount the photo library separately (read-only is
+fine, because originals are never written):
+
+```bash
+docker run -d --name frameflow \
+  -v frameflow-data:/app/data \
+  -v /srv/photos:/photos:ro \
+  -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
+  -p 8000:8000 \
+  frameflow/frameflow
 ```
 
-The container should treat `/data` as the persistent root for database, originals, generated assets, and logs where configured.
+- A named volume (`frameflow-data` above) takes its ownership from the image the first time it
+  is created, so it is writable by `frameflow`.
+- A host directory (bind mount) keeps its host ownership. Make it writable by the container
+  user first. The user ID is printed by `docker run --rm --entrypoint id frameflow/frameflow -u`.
+- Without any mount, Docker creates an anonymous volume, and the data is lost when the
+  container is removed.
+- `data/generated` can be deleted at any time; display JPEGs are regenerated on demand. Keep it
+  outside the photo library (startup fails otherwise).
 
 ## Networking
 
@@ -42,8 +63,10 @@ on linux/amd64 and linux/arm64. CI tests Python 3.12, 3.13 and 3.14, but 3.14 is
 version to run in production. When you deploy, record the host and image tag here.
 
 The image runs as the non-root `frameflow` user. At startup, `FRAMEFLOW_PHOTO_LIBRARY` must
-point at an existing directory (mount your library there), and `FRAMEFLOW_DATABASE_PATH`
-must be on a path the `frameflow` user can write (mount a volume for it).
+point at an existing directory (mount your library there). The database and generated files
+default to the `/app/data` volume (see [Storage mount](#storage-mount)); if you move either
+with `FRAMEFLOW_DATABASE_PATH` or `FRAMEFLOW_GENERATED_PATH`, the new path must be writable by
+`frameflow`.
 
 ## Third-party licensing
 

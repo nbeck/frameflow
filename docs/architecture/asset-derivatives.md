@@ -39,6 +39,27 @@ When a recipe changes, existing derivatives created from the old recipe should b
 
 Generated derivatives should be disposable. If the `generated/` directory is deleted, FrameFlow should be able to rebuild needed derivatives from originals and database records.
 
+## Display JPEG (implemented)
+
+The display endpoint (`GET /displays/{display_id}/photo`) serves a display JPEG, generated on first request and cached (`frameflow.derivatives.DisplayImageCache`).
+
+| Recipe input | Value |
+|---|---|
+| Output format | JPEG, quality 85, RGB (alpha is dropped) |
+| Fit | Longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE` (default 1920); never upscaled |
+| Orientation | EXIF orientation applied (`ImageOps.exif_transpose`). pillow-heif already rotates HEIC on open and resets the tag, so HEIC is rotated exactly once |
+| JPEG sources | Decoded at a reduced scale with `Image.draft` when that still covers the target size |
+
+Layout, under `FRAMEFLOW_GENERATED_PATH` (default `data/generated`, which must be outside the photo library):
+
+```
+display/max<edge>-q85-v<recipe version>/<id[:2]>/<id>.jpg
+```
+
+`<id>` is `Photo.id` (the content hash), so an edited file gets a new JPEG. The recipe is part of the path: changing the maximum edge or bumping the recipe version writes to a new folder, and old folders can be deleted. Files are written to a temporary file and renamed, so a file that exists is complete. A cache hit only checks that the file exists.
+
+Undecodable originals are skipped by the endpoint and listed in `GET /status` under `display_failures` (in memory, cleared on restart). Not implemented yet: pruning JPEGs of removed photos, and pre-rendering after sync.
+
 ## Validation
 
 A generated derivative is valid only if:

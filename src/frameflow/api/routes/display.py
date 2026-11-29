@@ -1,7 +1,5 @@
 """Display client endpoints."""
 
-import mimetypes
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,8 +20,8 @@ router = APIRouter(prefix="/displays", tags=["displays"])
     response_class=FileResponse,
     responses={
         200: {
-            "content": {"image/*": {}},
-            "description": "Photo file in its original format.",
+            "content": {"image/jpeg": {}},
+            "description": "Display JPEG, longest edge at most FRAMEFLOW_DISPLAY_MAX_EDGE pixels.",
         },
     },
 )
@@ -32,15 +30,15 @@ def display_photo(
     request: Request,
     photo_service: Annotated[PhotoService, Depends(get_photo_service)],
 ) -> FileResponse:
-    """Return the next photo in rotation for a display client."""
+    """Return the next photo in rotation for a display client, as a display JPEG."""
 
     try:
-        photo = photo_service.get_next_photo(display_id)
+        served = photo_service.get_next_display_image(display_id)
     except Exception as exc:
         _logger.error("Rotation failed: display_id=%s", display_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Photo rotation failed.") from exc
 
-    if photo is None:
+    if served is None:
         _logger.warning("No photos available: display_id=%s", display_id)
         raise HTTPException(
             status_code=503,
@@ -48,32 +46,21 @@ def display_photo(
             headers={"Retry-After": "300"},
         )
 
-    path = Path(photo.source_path).resolve()
-    if not path.exists() or not path.is_file():
-        _logger.warning(
-            "Photo file missing: display_id=%s photo_id=%s path=%s",
-            display_id,
-            photo.id,
-            path,
-        )
-        raise HTTPException(status_code=404, detail="Photo file not found.")
-
     client_ip = request.client.host if request.client else "unknown"
     _logger.info(
         "Photo served: display_id=%s photo_id=%s client_ip=%s",
         display_id,
-        photo.id,
+        served.photo.id,
         client_ip,
     )
 
-    media_type, _ = mimetypes.guess_type(path.name)
-
     return FileResponse(
-        path=path,
-        media_type=media_type or "application/octet-stream",
-        filename=path.name,
+        path=served.path,
+        media_type="image/jpeg",
+        filename=f"{served.photo.source_path.stem}.jpg",
+        content_disposition_type="inline",
         headers={
             "Cache-Control": "no-store, max-age=0",
-            "X-Photo-Id": photo.id,
+            "X-Photo-Id": served.photo.id,
         },
     )
