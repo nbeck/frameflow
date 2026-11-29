@@ -13,6 +13,7 @@ from PIL import Image
 from frameflow.api.app import app
 from frameflow.api.dependencies import get_photo_service, get_settings
 from frameflow.config import Settings
+from frameflow.derivatives import DisplayImageCache
 from frameflow.domain import Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.rotation import RotationEngine
@@ -72,6 +73,7 @@ def test_app(tmp_path: Path) -> Generator[AppFixture, None, None]:
         photo_repository=photo_repository,
         history_repository=history_repository,
         selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=DisplayImageCache(root=tmp_path / "generated", max_edge=1920),
     )
     settings = Settings(photo_library=str(library))
 
@@ -169,7 +171,7 @@ def test_display_photo_returns_image(test_app: AppFixture) -> None:
     response = test_app.client.get("/displays/kitchen/photo")
 
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("image/")
+    assert response.headers["content-type"] == "image/jpeg"
     assert len(response.content) > 0
 
 

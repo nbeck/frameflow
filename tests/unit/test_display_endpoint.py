@@ -11,6 +11,7 @@ from PIL import Image
 from frameflow.api.app import app
 from frameflow.api.dependencies import get_photo_service
 from frameflow.domain import Photo
+from frameflow.services import DisplayImage
 
 pytestmark = pytest.mark.unit
 
@@ -51,14 +52,20 @@ class StubPhotoService:
         return None
 
     def get_next_photo(self, client_id: str) -> Photo | None:
+        raise AssertionError("the display endpoint must not serve originals")
+
+    def get_next_display_image(self, client_id: str) -> DisplayImage | None:
         self.received_display_id = client_id
-        return self._photo
+        if self._photo is None:
+            return None
+        # The stub serves the synthetic JPEG source as if it were the generated display JPEG.
+        return DisplayImage(photo=self._photo, path=self._photo.source_path)
 
 
 class RaisingPhotoService(StubPhotoService):
-    """Stub that raises on get_next_photo."""
+    """Stub that raises on get_next_display_image."""
 
-    def get_next_photo(self, client_id: str) -> Photo | None:
+    def get_next_display_image(self, client_id: str) -> DisplayImage | None:
         raise RuntimeError("rotation engine exploded")
 
 
@@ -74,14 +81,14 @@ def test_display_photo_returns_200(tmp_path: Path) -> None:
         app.dependency_overrides.clear()
 
 
-def test_display_photo_content_type_is_image(tmp_path: Path) -> None:
+def test_display_photo_content_type_is_jpeg(tmp_path: Path) -> None:
     photo_path = tmp_path / "photo.jpg"
     _make_jpeg(photo_path)
     app.dependency_overrides[get_photo_service] = lambda: StubPhotoService(_photo(photo_path))
 
     try:
         response = TestClient(app).get("/displays/kitchen/photo")
-        assert response.headers["content-type"].startswith("image/")
+        assert response.headers["content-type"] == "image/jpeg"
     finally:
         app.dependency_overrides.clear()
 
@@ -132,24 +139,15 @@ def test_display_photo_no_photos_has_retry_after_header() -> None:
         app.dependency_overrides.clear()
 
 
-def test_display_photo_missing_file_returns_404(tmp_path: Path) -> None:
-    photo = Photo(
-        id="hash-1",
-        library_id="default",
-        source_path=tmp_path / "missing.jpg",
-        content_hash="hash-1",
-        file_size=123,
-        width=100,
-        height=100,
-        image_format="JPEG",
-        modified_at=datetime(2026, 1, 1, tzinfo=UTC),
-    )
-    app.dependency_overrides[get_photo_service] = lambda: StubPhotoService(photo)
+def test_display_photo_filename_uses_source_stem_with_jpg_suffix(tmp_path: Path) -> None:
+    # The served file is the display JPEG; the stub stands in a JPEG for a HEIC-named photo.
+    photo_path = tmp_path / "IMG_0001.HEIC"
+    _make_jpeg(photo_path)
+    app.dependency_overrides[get_photo_service] = lambda: StubPhotoService(_photo(photo_path))
 
     try:
         response = TestClient(app).get("/displays/kitchen/photo")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Photo file not found."}
+        assert response.headers["content-disposition"] == 'inline; filename="IMG_0001.jpg"'
     finally:
         app.dependency_overrides.clear()
 

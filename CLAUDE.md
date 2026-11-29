@@ -61,6 +61,7 @@ FrameFlow is a self-hosted photo delivery platform. It syncs photos from provide
 | `providers/` | `FileProvider` protocol + `LocalFileProvider` adapter; `FileCandidate` model |
 | `scanning/` | `PhotoScanner` (orchestrates discovery) + `PhotoSynchronizer` (reconciles candidates into DB) |
 | `metadata/` | `MetadataExtractor` — reads EXIF/image info from `FileCandidate` |
+| `derivatives/` | `DisplayImageCache` (display JPEGs under `FRAMEFLOW_GENERATED_PATH`) + `DisplayFailures` (undecodable photos, shown in /status) |
 | `storage/` | `PhotoRepository` (SQLite CRUD), `schema.py` (raw SQL DDL), `migrations.py` (version tracking) |
 | `history/` | `RotationHistoryRepository` — records `DisplayEvent` rows |
 | `rotation/` | `RotationEngine` + `LeastRecentlyDisplayedPolicy` — picks next photo |
@@ -80,9 +81,12 @@ GET /photos/next?client_id=X
     → RotationHistoryRepository.recent_for_client(client_id)
     → PhotoSelectionService.next_photo(photos, history)
       → RotationEngine → LeastRecentlyDisplayedPolicy
+    (missing source files are marked unavailable and skipped; selection reruns)
     → RotationHistoryRepository.record(DisplayEvent)
   → FileResponse (serves file directly from source_path)
 ```
+
+`GET /displays/{display_id}/photo` uses the same loop through `PhotoService.get_next_display_image`, and inside `_rotation_lock` also calls `DisplayImageCache.get_or_create` before recording history (undecodable photos go to `DisplayFailures` and are skipped). It serves the cached JPEG, not the original.
 
 ### Sync flow
 

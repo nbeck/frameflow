@@ -27,13 +27,15 @@ DAKboard fetches this URL on each configured refresh interval. FrameFlow returns
 | Method | `GET` |
 | Path | `/displays/{display_id}/photo` |
 | `display_id` format | `[a-zA-Z0-9_-]{1,64}` |
-| Response (success) | `200` — image file in original format |
+| Response (success) | `200` — display JPEG (`image/jpeg`), longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE` (default 1920), EXIF orientation applied |
 | `Cache-Control` | `no-store, max-age=0` |
 | `X-Photo-Id` | Content hash of the served photo |
-| Response (no photos) | `503` with `Retry-After: 300` |
-| Response (file missing) | `404` |
+| Response (no servable photo) | `503` with `Retry-After: 300` |
+| Photo file missing or undecodable | Skipped; the next eligible photo is served |
 
 `Cache-Control: no-store` ensures DAKboard (and intermediate caches) never reuse a previous response. The `X-Photo-Id` header allows the operator to identify which photo was served without inspecting the file.
+
+Every source format (JPEG, PNG, WebP, HEIC/HEIF) is served as a JPEG generated from the original and cached under `FRAMEFLOW_GENERATED_PATH`. See [Asset Derivatives](asset-derivatives.md). A photo whose file is missing is marked unavailable and skipped. A photo that cannot be decoded is skipped and listed in `GET /status` under `display_failures`.
 
 ## Rotation behavior
 
@@ -56,6 +58,6 @@ For step-by-step configuration instructions, see [Display Client Setup](../opera
 The following items are not implemented and remain deferred:
 
 - Full DAKboard account API integration (managing screens or layouts programmatically)
-- Display-specific image derivatives (resolution or orientation per display)
+- Per-display image derivatives (a resolution or crop for each display); one display JPEG recipe serves all displays
 - Server-side push or WebSocket delivery
 - Native remote access (use a reverse proxy; see [Security Operations](../operations/security.md))

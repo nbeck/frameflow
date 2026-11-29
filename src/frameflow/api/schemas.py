@@ -25,6 +25,14 @@ class SkippedFileSummary(BaseModel):
     error: str
 
 
+class DisplayFailureSummary(BaseModel):
+    """A photo whose display JPEG could not be generated, as reported by GET /status."""
+
+    photo_id: str
+    source_path: str
+    error: str
+
+
 class StatusResponse(BaseModel):
     """Response model for GET /status."""
 
@@ -37,6 +45,7 @@ class StatusResponse(BaseModel):
     last_sync_photos_skipped: int | None
     last_sync_skipped_files: list[SkippedFileSummary]
     sync_running: bool
+    display_failures: list[DisplayFailureSummary]
 
 
 class SyncResponse(BaseModel):

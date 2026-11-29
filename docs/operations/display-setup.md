@@ -146,13 +146,18 @@ curl http://<server-ip>:8000/status
 # {"status":"ok","photo_count":42,...}
 ```
 
-### 404 — Photo file not found
+### A photo is never shown
 
-```json
-{"detail": "Photo file not found."}
-```
+The display endpoint skips photos it cannot serve and shows the next one:
 
-A photo is recorded in the database but the file is missing on disk. This can happen if files were moved or deleted without running a sync. Run `POST /sync` to reconcile the database with the current library.
+- **File missing on disk** (moved or deleted without a sync): the photo is marked unavailable. Run `POST /sync` to reconcile the database with the library.
+- **File cannot be decoded** (for example a HEIC copied before it finished downloading): the photo is listed in `GET /status` under `display_failures`, with its `source_path` and error type, and is skipped until FrameFlow restarts. Replace the file; a repaired file gets a fresh attempt.
+
+If no photo can be served, the endpoint returns 503 (above).
+
+### Display images and generated files
+
+The endpoint always returns a JPEG generated from the original, with its longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE` pixels (default `1920`) and EXIF orientation applied. Generated JPEGs are written under `FRAMEFLOW_GENERATED_PATH` (default `data/generated`), which must be outside the photo library; startup fails otherwise. Originals are never modified. Deleting the generated folder is safe: JPEGs are regenerated on the next request for each photo, at about 150 ms for a 12 MP HEIC on an Apple M-series Mac.
 
 ### 422 — Invalid display_id
 

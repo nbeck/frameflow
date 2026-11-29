@@ -1,0 +1,257 @@
+"""Display JPEG cache tests (synthetic images only)."""
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from frameflow.derivatives import DisplayFailures, DisplayImageCache, DisplayImageError
+from frameflow.derivatives import display as display_module
+from frameflow.domain import Photo
+from frameflow.metadata import register_image_formats
+
+pytestmark = pytest.mark.unit
+
+HeicFactory = Callable[[Path, tuple[int, int]], Path]
+
+ORIENTATION = 0x0112
+XMP_ORIENTATION_6 = (
+    b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF'
+    b' xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description'
+    b' xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6"/></rdf:RDF></x:xmpmeta>'
+)
+
+
+def _photo(path: Path, photo_id: str = "ab" * 32) -> Photo:
+    return Photo(id=photo_id, library_id="default", source_path=path, content_hash=photo_id)
+
+
+def _marked(size: tuple[int, int]) -> Image.Image:
+    """Red left half, blue right half, green top strip: tells rotations apart."""
+
+    width, height = size
+    image = Image.new("RGB", size, (255, 0, 0))
+    image.paste((0, 0, 255), (width // 2, 0, width, height))
+    image.paste((0, 255, 0), (0, 0, width, height // 8))
+    return image
+
+
+def _exif(orientation: int) -> bytes:
+    exif = Image.Exif()
+    exif[ORIENTATION] = orientation
+    return exif.tobytes()
+
+
+def _dominant(pixel: object) -> str:
+    assert isinstance(pixel, tuple)
+    return "rgb"[max(range(3), key=lambda channel: pixel[channel])]
+
+
+def _open_output(path: Path) -> Image.Image:
+    image = Image.open(path)
+    assert image.format == "JPEG"
+    return image
+
+
+@pytest.mark.parametrize(
+    "suffix, pil_format", [(".png", "PNG"), (".webp", "WEBP"), (".jpg", "JPEG")]
+)
+def test_renders_jpeg_from_common_formats(tmp_path: Path, suffix: str, pil_format: str) -> None:
+    source = tmp_path / f"photo{suffix}"
+    Image.new("RGB", (640, 480), (10, 200, 30)).save(source, format=pil_format)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == (640, 480)
+
+
+def test_renders_jpeg_from_heic(tmp_path: Path, make_heic: HeicFactory) -> None:
+    source = make_heic(tmp_path / "IMG_0001.HEIC", (640, 480))
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == (640, 480)
+
+
+def test_renders_rgba_png_as_rgb_jpeg(tmp_path: Path) -> None:
+    source = tmp_path / "alpha.png"
+    Image.new("RGBA", (64, 64), (10, 20, 30, 0)).save(source)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.mode == "RGB"
+
+
+@pytest.mark.parametrize("pil_format", ["PNG", "JPEG"])
+def test_longest_edge_is_capped(tmp_path: Path, pil_format: str) -> None:
+    # JPEG exercises the Image.draft path, PNG the full decode.
+    source = tmp_path / f"big.{pil_format.lower()}"
+    Image.new("RGB", (4000, 3000), (90, 90, 90)).save(source, format=pil_format)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == (1920, 1440)
+
+
+def test_small_images_are_not_upscaled(tmp_path: Path) -> None:
+    source = tmp_path / "small.jpg"
+    Image.new("RGB", (800, 600)).save(source)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == (800, 600)
+
+
+@pytest.mark.parametrize(
+    "orientation, size, top_left",
+    [(1, (200, 100), "g"), (3, (200, 100), "b"), (6, (100, 200), "r"), (8, (100, 200), "g")],
+)
+def test_jpeg_exif_orientation_is_applied(
+    tmp_path: Path, orientation: int, size: tuple[int, int], top_left: str
+) -> None:
+    source = tmp_path / "oriented.jpg"
+    _marked((200, 100)).save(source, format="JPEG", exif=_exif(orientation), quality=95)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == size
+        assert _dominant(image.getpixel((2, 2))) == top_left
+        assert image.getexif().get(ORIENTATION) in (None, 1)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{"exif": _exif(6)}, {"exif": _exif(6), "xmp": XMP_ORIENTATION_6}, {"xmp": XMP_ORIENTATION_6}],
+    ids=["exif", "exif+xmp", "xmp"],
+)
+def test_heic_orientation_is_applied_exactly_once(
+    tmp_path: Path, metadata: dict[str, bytes]
+) -> None:
+    # Regression guard: pillow-heif rotates HEIC on open and resets the orientation tags.
+    # If it stopped resetting them, exif_transpose would rotate a second time (200x100);
+    # if it stopped rotating, the output would stay landscape. Either fails here.
+    register_image_formats()
+    source = tmp_path / "portrait.heic"
+    _marked((200, 100)).save(source, format="HEIF", quality=95, **metadata)
+
+    output = DisplayImageCache(tmp_path / "generated", 1920).get_or_create(_photo(source))
+
+    with _open_output(output) as image:
+        assert image.size == (100, 200)
+        assert _dominant(image.getpixel((2, 2))) == "r"
+
+
+def test_cache_hit_returns_existing_file_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "photo.jpg"
+    Image.new("RGB", (64, 48)).save(source)
+    cache = DisplayImageCache(tmp_path / "generated", 1920)
+    first = cache.get_or_create(_photo(source))
+
+    def fail_open(*args: object, **kwargs: object) -> Image.Image:
+        raise AssertionError("cache hit must not decode the original")
+
+    monkeypatch.setattr("frameflow.derivatives.display.Image.open", fail_open)
+
+    assert cache.get_or_create(_photo(source)) == first
+
+
+def test_deleting_generated_files_regenerates_them(tmp_path: Path) -> None:
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (2400, 1600), (1, 2, 3)).save(source)
+    root = tmp_path / "generated"
+    cache = DisplayImageCache(root, 1920)
+    first = cache.get_or_create(_photo(source))
+    with Image.open(first) as image:
+        first_size = image.size
+
+    shutil.rmtree(root)
+    second = cache.get_or_create(_photo(source))
+
+    assert second == first
+    with Image.open(second) as image:
+        assert image.size == first_size
+
+
+def test_path_is_keyed_by_photo_id_and_recipe(tmp_path: Path) -> None:
+    root = tmp_path / "generated"
+    photo = _photo(tmp_path / "photo.jpg", photo_id="c0ffee" + "0" * 58)
+
+    path = DisplayImageCache(root, 1920).path_for(photo)
+
+    assert path == root / "display" / "max1920-q85-v1" / "c0" / f"{photo.id}.jpg"
+    assert DisplayImageCache(root, 1280).path_for(photo) != path
+
+
+def test_undecodable_heic_raises_display_image_error(
+    tmp_path: Path, make_data_truncated_heic: HeicFactory
+) -> None:
+    source = make_data_truncated_heic(tmp_path / "truncated.heic", (640, 480))
+    root = tmp_path / "generated"
+
+    with pytest.raises(DisplayImageError) as caught:
+        DisplayImageCache(root, 1920).get_or_create(_photo(source))
+
+    assert caught.value.error_type == "ValueError"
+    assert caught.value.source_path == source
+    assert not root.exists()
+
+
+def test_write_failure_raises_os_error_and_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "photo.jpg"
+    Image.new("RGB", (64, 48)).save(source)
+    root = tmp_path / "generated"
+
+    def fail_replace(src: str, dst: Path) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("frameflow.derivatives.display.os.replace", fail_replace)
+
+    with pytest.raises(OSError, match="No space left") as caught:
+        DisplayImageCache(root, 1920).get_or_create(_photo(source))
+
+    assert not isinstance(caught.value, DisplayImageError)
+    assert [path for path in root.rglob("*") if path.is_file()] == []
+
+
+def test_original_bytes_are_unchanged(tmp_path: Path) -> None:
+    source = tmp_path / "photo.jpg"
+    _marked((300, 200)).save(source, format="JPEG", exif=_exif(6))
+    before = source.read_bytes()
+    before_mtime = source.stat().st_mtime_ns
+
+    DisplayImageCache(tmp_path / "generated", 100).get_or_create(_photo(source))
+
+    assert source.read_bytes() == before
+    assert source.stat().st_mtime_ns == before_mtime
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["generated", "photo.jpg"]
+
+
+def test_draft_size_keeps_aspect_ratio_and_reaches_max_edge() -> None:
+    assert display_module._draft_size((4032, 3024), 1920) == (1920, 1440)
+    assert display_module._draft_size((3024, 4032), 1920) == (1440, 1920)
+    assert display_module._draft_size((800, 600), 1920) == (800, 600)
+
+
+def test_display_failures_record_and_snapshot(tmp_path: Path) -> None:
+    failures = DisplayFailures()
+    failures.record(_photo(tmp_path / "b.heic", photo_id="id-b"), "ValueError")
+    failures.record(_photo(tmp_path / "a.heic", photo_id="id-a"), "OSError")
+
+    assert failures.contains("id-a")
+    assert not failures.contains("id-c")
+    assert [(f.photo_id, f.error) for f in failures.snapshot()] == [
+        ("id-a", "OSError"),
+        ("id-b", "ValueError"),
+    ]

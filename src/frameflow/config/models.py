@@ -5,7 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .defaults import (
     DEFAULT_DATABASE_PATH,
+    DEFAULT_DISPLAY_MAX_EDGE,
     DEFAULT_ENVIRONMENT,
+    DEFAULT_GENERATED_PATH,
     DEFAULT_HOST,
     DEFAULT_LOG_LEVEL,
     DEFAULT_PHOTO_LIBRARY,
@@ -30,6 +32,9 @@ class Settings(BaseSettings):
 
     database_path: str = Field(default=DEFAULT_DATABASE_PATH)
     photo_library: str = Field(default=DEFAULT_PHOTO_LIBRARY)
+    generated_path: str = Field(default=DEFAULT_GENERATED_PATH)
+
+    display_max_edge: int = Field(default=DEFAULT_DISPLAY_MAX_EDGE, gt=0)
 
     log_level: str = Field(default=DEFAULT_LOG_LEVEL)
 
