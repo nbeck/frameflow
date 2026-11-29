@@ -2,9 +2,10 @@
 
 from .database import initialize_database
 from .migrations import get_schema_version, set_schema_version
-from .photos import PhotoRepository
+from .photos import PhotoConflictError, PhotoRepository
 
 __all__ = [
+    "PhotoConflictError",
     "PhotoRepository",
     "get_schema_version",
     "initialize_database",

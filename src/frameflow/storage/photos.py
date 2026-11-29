@@ -9,6 +9,14 @@ from pathlib import Path
 from frameflow.domain import Photo
 
 
+class PhotoConflictError(Exception):
+    """Raised when a photo cannot be stored because it conflicts with a stored photo."""
+
+    def __init__(self, source_path: Path, cause: Exception) -> None:
+        super().__init__(f"{source_path}: {cause}")
+        self.source_path = source_path
+
+
 class PhotoRepository:
     """Repository for storing and retrieving photos."""
 
@@ -16,45 +24,78 @@ class PhotoRepository:
         self._connection = connection
 
     def upsert(self, photo: Photo) -> None:
-        """Insert or update a photo."""
+        """Insert or update a photo.
 
-        self._connection.execute(
-            """
-            INSERT INTO photos (
-                library_id,
-                source_path,
-                content_hash,
-                file_size,
-                width,
-                height,
-                image_format,
-                modified_at,
-                available
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-            ON CONFLICT(source_path)
-            DO UPDATE SET
-                library_id = excluded.library_id,
-                content_hash = excluded.content_hash,
-                file_size = excluded.file_size,
-                width = excluded.width,
-                height = excluded.height,
-                image_format = excluded.image_format,
-                modified_at = excluded.modified_at,
-                available = 1,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (
-                photo.library_id,
-                str(photo.source_path),
-                photo.content_hash,
-                photo.file_size,
-                photo.width,
-                photo.height,
-                photo.image_format,
-                photo.modified_at.isoformat() if photo.modified_at else "",
-            ),
+        A row that already holds this content hash is updated in place, and its source_path
+        moves to the photo's path. That keeps the photo ID and its display history when a
+        file is renamed or moved, or when a duplicate takes over from a removed path.
+        Otherwise the row is matched by source_path: a new file, or a file edited in place.
+
+        Raises PhotoConflictError if the write violates a constraint tied to this photo, for
+        example a path already held by a different photo. Nothing is written in that case.
+        """
+
+        values = (
+            photo.library_id,
+            str(photo.source_path),
+            photo.content_hash,
+            photo.file_size,
+            photo.width,
+            photo.height,
+            photo.image_format,
+            photo.modified_at.isoformat() if photo.modified_at else "",
         )
+
+        try:
+            cursor = self._connection.execute(
+                """
+                UPDATE photos
+                SET
+                    library_id = ?,
+                    source_path = ?,
+                    file_size = ?,
+                    width = ?,
+                    height = ?,
+                    image_format = ?,
+                    modified_at = ?,
+                    available = 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE content_hash = ?
+                """,
+                (*values[:2], *values[3:], photo.content_hash),
+            )
+            if cursor.rowcount == 0:
+                self._connection.execute(
+                    """
+                    INSERT INTO photos (
+                        library_id,
+                        source_path,
+                        content_hash,
+                        file_size,
+                        width,
+                        height,
+                        image_format,
+                        modified_at,
+                        available
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(source_path)
+                    DO UPDATE SET
+                        library_id = excluded.library_id,
+                        content_hash = excluded.content_hash,
+                        file_size = excluded.file_size,
+                        width = excluded.width,
+                        height = excluded.height,
+                        image_format = excluded.image_format,
+                        modified_at = excluded.modified_at,
+                        available = 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    values,
+                )
+        except sqlite3.IntegrityError as exc:
+            self._connection.rollback()
+            raise PhotoConflictError(photo.source_path, exc) from exc
 
         self._connection.commit()
 

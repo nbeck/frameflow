@@ -151,13 +151,27 @@ it is silently skipped and the loop continues on schedule.
 
 1. Discovers all supported image files under `FRAMEFLOW_PHOTO_LIBRARY`.
 2. Extracts metadata (dimensions, format, content hash) from each file.
-3. Upserts each photo into the database (`source_path` is the upsert key).
-4. Any file that raises an `OSError` during metadata extraction is skipped with a warning;
-   the rest of the sync continues normally.
-5. Files that were previously in the database but are no longer found on disk are marked
-   `available=false`. They are retained in the database but excluded from photo rotation
-   and the `/photos` listing. If the files reappear in a later sync, they are restored to
-   available automatically.
+3. Processes files in path order: shortest path first, ties broken alphabetically. The order
+   does not depend on how the provider discovered the files.
+4. Upserts each photo into the database. A photo is identified by its content hash, so a
+   stored photo with the same hash is updated in place and its path moves to the new file.
+   A renamed or moved photo keeps its ID and display history. Otherwise `source_path` is the
+   upsert key (a new file, or a file edited in place).
+5. **Duplicate content:** when several files hold the same bytes, the first in that order
+   keeps the photo (so `IMG_0412.jpg` wins over `IMG_0412 copy.jpg`). The others are skipped
+   and reported in `/status` with the error `DuplicateContent: same content as <path>`. If
+   the kept file is removed, the next sync moves the photo to the remaining copy, with the
+   same ID and history.
+6. A file that raises an `OSError` during metadata extraction, or that conflicts with
+   another stored photo (`PhotoConflictError`, for example two photos that swapped paths),
+   is skipped with a warning. The rest of the sync continues normally. Database failures
+   that are not tied to one file (for example a locked or read-only database) still fail the
+   sync.
+7. Files that were previously in the database but are no longer found on disk are marked
+   `available=false`. A path that is now a skipped duplicate counts as no longer found.
+   These photos are retained in the database but excluded from photo rotation and the
+   `/photos` listing. If the files reappear in a later sync, they are restored to available
+   automatically.
 
 ---
 
@@ -200,9 +214,11 @@ All endpoints return JSON unless otherwise noted. No authentication is required.
 `last_sync_completed_at`, `last_sync_photos_processed` and `last_sync_photos_skipped` are `null`
 until the first sync completes, and `last_sync_skipped_files` is `[]`.
 
-`last_sync_photos_skipped` counts every file the most recent sync discovered but could not
-open. `last_sync_skipped_files` lists up to 10 of them (the last ones encountered), each with
-its path and the exception type. A skipped file is retried on the next sync. The log line
+`last_sync_photos_skipped` counts every file the most recent sync discovered but did not
+store: files it could not open, duplicates, and conflicts. `last_sync_skipped_files` lists up
+to 10 of them (the last ones in sync order), each with its path and the exception type, or
+`DuplicateContent: same content as <path>` for a duplicate. A skipped file is retried on the
+next sync. The log line
 `Skipping file during sync` carries the full traceback.
 Sync state is in-memory and resets to `null` on process restart.
 
