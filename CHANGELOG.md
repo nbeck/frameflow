@@ -48,6 +48,19 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 - Operations: `docs/operations/deployment.md` names the Docker image as the supported
   runtime.
 
+### Fixed
+
+- Sync no longer fails when two library files have identical content (#114). The shortest
+  path keeps the photo (ties broken alphabetically, whatever the discovery order), and the
+  others are reported in `GET /status` as skipped with
+  `DuplicateContent: same content as <path>`. If the kept file is removed, the next sync
+  moves the photo to a remaining copy with the same ID and history.
+- Renaming or moving a photo no longer fails every later sync. The photo keeps its ID and
+  display history, and its path moves to the new file.
+- A file that conflicts with another stored photo is skipped and reported as
+  `PhotoConflictError` instead of ending the sync. Database failures not tied to one file
+  still fail the sync.
+
 ### Known limitations
 
 - Display endpoints (`/displays/{display_id}/photo` and `/photos/next`) still serve HEIC

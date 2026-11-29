@@ -1,10 +1,11 @@
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from frameflow.domain import Photo
-from frameflow.storage import PhotoRepository, initialize_database
+from frameflow.storage import PhotoConflictError, PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.unit
 
@@ -180,5 +181,63 @@ def test_mark_unavailable_empty_set_returns_zero(tmp_path: Path) -> None:
         repository = PhotoRepository(database)
 
         assert repository.mark_unavailable(set()) == 0
+    finally:
+        database.close()
+
+
+def _photo(content_hash: str, path: str) -> Photo:
+    return Photo(
+        id=content_hash,
+        library_id="family",
+        source_path=Path(path),
+        content_hash=content_hash,
+        file_size=100,
+        width=640,
+        height=480,
+        image_format="JPEG",
+        modified_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def test_upsert_moves_existing_photo_to_new_path_with_same_hash(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("abc123", "/photos/old.jpg"))
+        repository.mark_unavailable({Path("/photos/old.jpg")})
+        (row_id,) = database.execute("SELECT id FROM photos").fetchone()
+
+        repository.upsert(_photo("abc123", "/photos/2026/new.jpg"))
+
+        assert repository.count() == 1
+        assert database.execute("SELECT id FROM photos").fetchone() == (row_id,)
+        assert repository.list_paths() == {Path("/photos/2026/new.jpg")}
+        moved = repository.get_by_id("abc123")
+        assert moved is not None
+        assert moved.source_path == Path("/photos/2026/new.jpg")
+        assert [p.id for p in repository.list_all()] == ["abc123"]
+    finally:
+        database.close()
+
+
+def test_upsert_conflict_raises_photo_conflict_error_and_keeps_connection_usable(
+    tmp_path: Path,
+) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("hash-a", "/photos/a.jpg"))
+        repository.upsert(_photo("hash-b", "/photos/b.jpg"))
+
+        # hash-a moving to b.jpg collides with the photo already stored there.
+        with pytest.raises(PhotoConflictError) as excinfo:
+            repository.upsert(_photo("hash-a", "/photos/b.jpg"))
+
+        assert excinfo.value.source_path == Path("/photos/b.jpg")
+        assert isinstance(excinfo.value.__cause__, sqlite3.IntegrityError)
+        assert repository.list_paths() == {Path("/photos/a.jpg"), Path("/photos/b.jpg")}
+
+        repository.upsert(_photo("hash-c", "/photos/c.jpg"))
+        assert repository.count() == 3
     finally:
         database.close()
