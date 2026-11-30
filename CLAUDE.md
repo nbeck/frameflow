@@ -75,6 +75,7 @@ FrameFlow is a self-hosted photo delivery platform. It syncs photos from provide
 
 ```
 GET /photos/next?client_id=X
+  → require_admin_token (router dependency; 401 before any route logic, ADR-0011)
   → photos route
   → PhotoService.get_next_photo(client_id)
     → PhotoRepository.list_all()
@@ -86,7 +87,7 @@ GET /photos/next?client_id=X
   → FileResponse (serves file directly from source_path)
 ```
 
-`GET /displays/{display_id}/photo` uses the same loop through `PhotoService.get_next_display_image`, and inside `_rotation_lock` also calls `DisplayImageCache.get_or_create` before recording history (undecodable photos go to `DisplayFailures` and are skipped). It serves the cached JPEG, not the original.
+`GET /displays/{display_id}/photo` uses the same loop through `PhotoService.get_next_display_image`, and inside `_rotation_lock` also calls `DisplayImageCache.get_or_create` before recording history (undecodable photos go to `DisplayFailures` and are skipped). It serves the cached JPEG, not the original. It requires that display's token (`require_display_token`), and every route except `/health` requires a token (ADR-0011).
 
 ### Sync flow
 

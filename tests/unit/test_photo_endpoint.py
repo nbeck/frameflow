@@ -301,7 +301,7 @@ def test_thumbnail_returns_image_response(tmp_path: Path) -> None:
 
         assert response.status_code == 200
         assert response.headers["content-type"] == "image/jpeg"
-        assert response.headers["cache-control"] == "public, max-age=86400, immutable"
+        assert response.headers["cache-control"] == "private, max-age=86400, immutable"
         assert len(response.content) > 0
     finally:
         app.dependency_overrides.clear()

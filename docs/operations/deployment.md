@@ -27,9 +27,15 @@ docker run -d --name frameflow \
   -v frameflow-data:/app/data \
   -v /srv/photos:/photos:ro \
   -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
-  -p 8000:8000 \
+  --env-file /srv/frameflow/tokens.env \
+  -p 127.0.0.1:8000:8000 \
   frameflow/frameflow
 ```
+
+`tokens.env` holds `FRAMEFLOW_ADMIN_TOKEN` and `FRAMEFLOW_DISPLAY_TOKENS` (see
+[Security Operations](security.md#configure-tokens)). Keep it out of version control and
+readable only by you. Without an admin token the container exits at startup with
+`FRAMEFLOW_ADMIN_TOKEN is required`.
 
 - A named volume (`frameflow-data` above) takes its ownership from the image the first time it
   is created, so it is writable by `frameflow`.
@@ -42,7 +48,15 @@ docker run -d --name frameflow \
 
 ## Networking
 
-Initial deployments should run on a trusted local network. Remote access should be handled by a reverse proxy and authentication layer until native remote access support is implemented.
+FrameFlow requires an admin token and per-display tokens by default (ADR-0011); `/health` is the
+only open route. It does not terminate HTTPS. Reach it through Cloudflare Tunnel or a reverse
+proxy, and publish the container port on `127.0.0.1` only (as above) when `cloudflared` or the
+proxy runs on the same host. DAKboard needs a public HTTPS URL (see
+[Display Client Setup](display-setup.md#configure-dakboard)).
+
+`FRAMEFLOW_AUTH_DISABLED=true` turns authentication off. Use it only for local development;
+startup fails if it is combined with any token. See [Security Operations](security.md) for
+token rotation, Cloudflare Access, and which logs can record display tokens.
 
 ## Backups
 

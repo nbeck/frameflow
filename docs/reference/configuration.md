@@ -26,6 +26,16 @@ Initial deployments should default to SQLite. PostgreSQL should be supported lat
 
 Provider configuration should be explicit and testable. A provider should not be considered enabled until credentials and required settings validate successfully.
 
+## Authentication (implemented)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FRAMEFLOW_ADMIN_TOKEN` | unset | Admin bearer token. Required unless auth is disabled. |
+| `FRAMEFLOW_DISPLAY_TOKENS` | unset | Comma-separated `display_id=token` pairs. |
+| `FRAMEFLOW_AUTH_DISABLED` | `false` | `true` opens every route (local development only). |
+
+See [Security Operations](../operations/security.md) and ADR-0011.
+
 ## Display configuration
 
 Each display should have:

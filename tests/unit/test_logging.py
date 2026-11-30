@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 from pytest import MonkeyPatch
 
 from frameflow.infrastructure import logging as frameflow_logging
@@ -59,3 +60,59 @@ def test_configure_logging_uses_environment_log_level(
     frameflow_logging.configure_logging()
 
     assert logging.getLogger().level == logging.DEBUG
+
+
+def _uvicorn_access_record(path: str) -> logging.LogRecord:
+    """Build a record the way uvicorn's httptools and h11 protocols log a request."""
+
+    return logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("203.0.113.9:5000", "GET", path, "1.1", 200),
+        exc_info=None,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (
+            "/displays/k/photo.jpg?token=SECRET123&f=.jpg",
+            "/displays/k/photo.jpg?token=REDACTED&f=.jpg",
+        ),
+        (
+            "/displays/k/photo.jpg?f=.jpg&TOKEN=SECRET123",
+            "/displays/k/photo.jpg?f=.jpg&TOKEN=REDACTED",
+        ),
+        ("/displays/k/photo.jpg?token=", "/displays/k/photo.jpg?token=REDACTED"),
+        ("/photos/next?client_id=x", "/photos/next?client_id=x"),
+        ("/photos/next?mytoken=keep", "/photos/next?mytoken=keep"),
+        ("/health", "/health"),
+    ],
+)
+def test_redact_token_filter_rewrites_uvicorn_access_records(path: str, expected: str) -> None:
+    record = _uvicorn_access_record(path)
+
+    assert frameflow_logging.RedactTokenFilter().filter(record) is True
+
+    message = record.getMessage()
+    assert "SECRET123" not in message
+    assert message == f'203.0.113.9:5000 - "GET {expected} HTTP/1.1" 200'
+
+
+@pytest.mark.unit
+def test_configure_logging_attaches_redaction_to_uvicorn_access_once() -> None:
+    reset_logging_state()
+    access_logger = logging.getLogger("uvicorn.access")
+
+    frameflow_logging.configure_logging()
+    frameflow_logging.install_access_log_redaction()
+
+    filters = [
+        f for f in access_logger.filters if isinstance(f, frameflow_logging.RedactTokenFilter)
+    ]
+    assert len(filters) == 1

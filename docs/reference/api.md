@@ -13,9 +13,10 @@ The authoritative API reference — including all endpoint paths, request parame
 | `GET` | `/config` | Active runtime configuration |
 | `POST` | `/sync` | Trigger an immediate library sync |
 | `GET` | `/photos` | List all available photos |
-| `GET` | `/photos/next?client_id=<str>` | Serve the next photo for a display client |
+| `GET` | `/photos/next?client_id=<str>` | Deprecated: serve the next original photo |
+| `GET` | `/displays/{display_id}/photo.jpg?token=<str>` | Serve the next display JPEG for a display |
 | `GET` | `/photos/{photo_id}/thumbnail` | Serve a JPEG thumbnail |
 
-All endpoints return JSON unless otherwise noted. `/photos/next` and `/photos/{photo_id}/thumbnail` return image files directly. No authentication is required.
+All endpoints return JSON unless otherwise noted. `/photos/next`, `/photos/{photo_id}/thumbnail` and `/displays/...` return image files directly. Every endpoint except `/health` requires a token; see [Security Operations](../operations/security.md).
 
 See the [Operations Runbook](../operations.md#api-endpoints) for full request and response documentation.

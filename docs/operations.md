@@ -118,7 +118,7 @@ Sync reconciles the photo library on disk with the database.
 Trigger a single sync run immediately:
 
 ```bash
-curl -X POST http://localhost:8000/sync
+curl -X POST -H "Authorization: Bearer $FRAMEFLOW_ADMIN_TOKEN" http://localhost:8000/sync
 ```
 
 The request is synchronous — it blocks until the scan completes and returns the result:
@@ -177,7 +177,11 @@ it is silently skipped and the loop continues on schedule.
 
 ## API endpoints
 
-All endpoints return JSON unless otherwise noted. No authentication is required.
+All endpoints return JSON unless otherwise noted. Every endpoint except `/health` requires a
+token (ADR-0011): the admin token as `Authorization: Bearer <token>`, or a display token on
+`/displays/...`. A missing or invalid token returns `401` with
+`{"detail": "Missing or invalid token."}`. See [Security Operations](operations/security.md).
+`/photos/next` is deprecated; display clients use `/displays/{display_id}/photo.jpg`.
 
 ### Health
 
@@ -238,7 +242,7 @@ Sync state is in-memory and resets to `null` on process restart.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/photos` | List all available photos with `id` and `source_path` |
-| `GET` | `/photos/next?client_id=<str>` | Serve the next photo file for a display client |
+| `GET` | `/photos/next?client_id=<str>` | Deprecated. Serve the next original photo file for a client |
 | `GET` | `/photos/{photo_id}/thumbnail` | Serve a 400×400 JPEG thumbnail |
 
 #### `GET /photos/next`

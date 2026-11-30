@@ -1,32 +1,39 @@
 """Display client endpoints."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Path as FastAPIPath
 from fastapi.responses import FileResponse
 
-from frameflow.api.dependencies import get_photo_service
+from frameflow.api.dependencies import (
+    DISPLAY_ID_PATH_PATTERN,
+    get_photo_service,
+    require_display_token,
+)
 from frameflow.infrastructure.logging import get_logger
 from frameflow.services import PhotoService
 
 _logger = get_logger("frameflow.api.display")
 
-router = APIRouter(prefix="/displays", tags=["displays"])
-
-
-@router.get(
-    "/{display_id}/photo",
-    response_class=FileResponse,
-    responses={
-        200: {
-            "content": {"image/jpeg": {}},
-            "description": "Display JPEG, longest edge at most FRAMEFLOW_DISPLAY_MAX_EDGE pixels.",
-        },
-    },
+router = APIRouter(
+    prefix="/displays", tags=["displays"], dependencies=[Depends(require_display_token)]
 )
+
+_PHOTO_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "content": {"image/jpeg": {}},
+        "description": "Display JPEG, longest edge at most FRAMEFLOW_DISPLAY_MAX_EDGE pixels.",
+    },
+    401: {"description": "Missing or invalid display token."},
+}
+
+
+# photo.jpg: DAKboard's Photo URL block requires a URL ending in .jpg (ADR-0011).
+@router.get("/{display_id}/photo.jpg", response_class=FileResponse, responses=_PHOTO_RESPONSES)
+@router.get("/{display_id}/photo", response_class=FileResponse, responses=_PHOTO_RESPONSES)
 def display_photo(
-    display_id: Annotated[str, FastAPIPath(pattern=r"^[a-zA-Z0-9_-]{1,64}$")],
+    display_id: Annotated[str, FastAPIPath(pattern=DISPLAY_ID_PATH_PATTERN)],
     request: Request,
     photo_service: Annotated[PhotoService, Depends(get_photo_service)],
 ) -> FileResponse:

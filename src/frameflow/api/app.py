@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from frameflow.api.dependencies import get_database_connection
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
-from frameflow.config import load_settings, validate_settings
+from frameflow.config import load_settings, parse_display_tokens, validate_settings
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.workers import SyncLoop
 from frameflow.workers.sync import get_shared_scheduler
@@ -28,6 +28,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.database_path,
         settings.sync_enabled,
     )
+    display_count = len(parse_display_tokens(settings))
+    if settings.auth_disabled:
+        _logger.warning("auth=DISABLED: every route is open (FRAMEFLOW_AUTH_DISABLED=true)")
+    else:
+        _logger.info("auth=enabled displays=%d", display_count)
+        if display_count == 0:
+            _logger.warning(
+                "No display tokens configured: every display request will get 401 "
+                "(set FRAMEFLOW_DISPLAY_TOKENS)"
+            )
     sync_loop: SyncLoop | None = None
     if settings.sync_enabled:
         scheduler = get_shared_scheduler(settings, get_database_connection())

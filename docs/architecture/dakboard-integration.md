@@ -9,14 +9,17 @@ See ADR-0010 (`adr/0010-display-client-architecture.md`) for the architectural d
 FrameFlow provides DAKboard with a stable image URL that returns the next photo in rotation. DAKboard is configured with a **Photo URL block** pointing to:
 
 ```
-GET /displays/{display_id}/photo
+GET /displays/{display_id}/photo.jpg?token=<display token>
 ```
 
 Example:
 
 ```
-http://192.168.1.10:8000/displays/kitchen/photo
+https://frameflow.example.com/displays/kitchen/photo.jpg?token=<kitchen token>
 ```
+
+DAKboard's Photo URL block needs a public HTTPS URL ending in `.jpg` and has no documented way
+to send headers, so the token goes in the query string (ADR-0011).
 
 DAKboard fetches this URL on each configured refresh interval. FrameFlow returns the next photo from the rotation engine and records a display event in the rotation history. The endpoint is intentionally stateless from DAKboard's perspective — it fetches, receives an image, and displays it.
 
@@ -25,7 +28,8 @@ DAKboard fetches this URL on each configured refresh interval. FrameFlow returns
 | Property | Value |
 |---|---|
 | Method | `GET` |
-| Path | `/displays/{display_id}/photo` |
+| Path | `/displays/{display_id}/photo.jpg` (or `/displays/{display_id}/photo`) |
+| Authentication | That display's token: `?token=<t>` or `Authorization: Bearer <t>`; otherwise `401` |
 | `display_id` format | `[a-zA-Z0-9_-]{1,64}` |
 | Response (success) | `200` — display JPEG (`image/jpeg`), longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE` (default 1920), EXIF orientation applied |
 | `Cache-Control` | `no-store, max-age=0` |

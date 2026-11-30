@@ -11,6 +11,7 @@ from frameflow.api.dependencies import (
     get_scan_scheduler,
     get_settings,
     get_sync_state,
+    require_admin_token,
 )
 from frameflow.api.schemas import (
     ConfigResponse,
@@ -28,7 +29,7 @@ from frameflow.services import PhotoService
 
 _logger = get_logger("frameflow.api")
 
-router = APIRouter(tags=["system"])
+router = APIRouter(tags=["system"], dependencies=[Depends(require_admin_token)])
 
 
 @router.get("/status", response_model=StatusResponse)

@@ -6,7 +6,22 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ## [Unreleased]
 
+### Breaking
+
+- Authentication is required by default (ADR-0011). FrameFlow does not start without
+  `FRAMEFLOW_ADMIN_TOKEN` unless `FRAMEFLOW_AUTH_DISABLED=true` is set. Admin routes (`/sync`,
+  `/config`, `/status`, `/photos`, `/photos/{photo_id}/thumbnail`, `/photos/next`) need
+  `Authorization: Bearer <admin token>`. Display routes need the display's own token from
+  `FRAMEFLOW_DISPLAY_TOKENS`, and unlisted display IDs get `401`. `/health` stays open.
+
 ### Added
+
+- Display tokens (`FRAMEFLOW_DISPLAY_TOKENS`, `display_id=token` pairs) sent as `?token=` or a
+  Bearer header, and an admin token (`FRAMEFLOW_ADMIN_TOKEN`), compared in constant time. Every
+  authentication failure returns the same `401 {"detail": "Missing or invalid token."}`.
+- `GET /displays/{display_id}/photo.jpg`, the same image as `/photo`, for DAKboard's
+  `.jpg` URL requirement.
+- Token values are redacted (`token=REDACTED`) from uvicorn's access log.
 
 - The display endpoint (`GET /displays/{display_id}/photo`) serves a display JPEG for every
   source format (JPEG, PNG, WebP, HEIC/HEIF): longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE`
@@ -26,6 +41,11 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ### Changed
 
+- `/photos/{photo_id}/thumbnail` sends `Cache-Control: private, max-age=86400, immutable`
+  (was `public`), so shared caches do not store a token-protected response.
+- `/photos/next` is marked deprecated in OpenAPI. It still works, with the admin token.
+- The development `docker-compose.yml` sets `FRAMEFLOW_AUTH_DISABLED=true`, publishes the port
+  on `127.0.0.1` only, and mounts `./data` at `/app/data`.
 - Docker image: declares `VOLUME /app/data`, owned by the `frameflow` user, so the default
   database (`data/frameflow.db`) and generated files (`data/generated`) are writable in the
   container. Mount persistent storage there (`docs/operations/deployment.md`).

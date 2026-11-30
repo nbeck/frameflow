@@ -1,79 +1,163 @@
 # Security Operations
 
-See `SECURITY.md` for vulnerability reporting.
+See `SECURITY.md` for vulnerability reporting. The design is recorded in ADR-0011
+(`adr/0011-display-and-admin-tokens.md`).
 
 ## Security posture
 
-FrameFlow is designed for self-hosted, home LAN deployment. It assumes a trusted local network and provides no built-in authentication, authorization, or TLS termination in v1.1.
+FrameFlow requires tokens by default:
 
-**What FrameFlow does not provide in v1.1:**
+- an **admin token**, sent as an `Authorization: Bearer` header, for every admin route;
+- a **display token** for each display, sent in the display URL (or as a Bearer header).
 
-- User accounts or session management
-- Authentication (API keys, bearer tokens, OAuth)
-- Authorization (access control)
-- Rate limiting
-- HTTPS termination
+`GET /health` is always open, so Docker health checks and monitoring work without a token.
+FastAPI's `/docs`, `/redoc` and `/openapi.json` are also open. They describe the API but return
+no library data.
 
-These controls are the responsibility of the operator, either through network boundaries (LAN-only) or a reverse proxy (internet exposure).
+FrameFlow still does **not** provide user accounts, rate limiting or HTTPS termination. Put
+HTTPS in front of it with Cloudflare Tunnel or a reverse proxy.
 
-## Threat model
+| Route | Credential |
+|---|---|
+| `GET /health` | none |
+| `GET /displays/{display_id}/photo`, `GET /displays/{display_id}/photo.jpg` | that display's token: `?token=<t>` or `Authorization: Bearer <t>` |
+| `POST /sync`, `GET /config`, `GET /status`, `GET /photos`, `GET /photos/{photo_id}/thumbnail`, `GET /photos/next` | admin token: `Authorization: Bearer <t>` only |
 
-FrameFlow is appropriate for:
+Tokens are scoped. A display token works only for its own `display_id` and never on admin
+routes. The admin token does not work on display routes. On admin routes, a `?token=` query
+parameter is ignored, so the admin token never ends up in a URL.
 
-- A home LAN where all connected devices are trusted
-- A display client (e.g. DAKboard) polling for photos on the same network segment as the server
+## Configure tokens
 
-FrameFlow is **not** appropriate without additional controls for:
+Generate each token separately:
 
-- Any interface reachable from the public internet
-- Multi-tenant environments
-- Networks where untrusted devices are present
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
 
-## LAN binding
-
-By default, FrameFlow binds to `127.0.0.1` (localhost only). This prevents any other device on the network from reaching it.
-
-**Display clients on the local network require `FRAMEFLOW_HOST=0.0.0.0`** (or the server's specific LAN IP address, e.g. `192.168.1.10`).
-
-In `.env`:
+Set them in `.env`, or in the container environment:
 
 ```env
-FRAMEFLOW_HOST=0.0.0.0
-FRAMEFLOW_PORT=8000
+FRAMEFLOW_ADMIN_TOKEN=<admin token>
+FRAMEFLOW_DISPLAY_TOKENS=kitchen=<kitchen token>,grandma=<grandma token>
 ```
 
-After changing this setting, restart FrameFlow. Verify with:
+Rules (startup fails with a configuration error otherwise; the error never prints a token):
+
+- `FRAMEFLOW_DISPLAY_TOKENS` is a comma-separated list of `display_id=token` pairs.
+- A `display_id` uses letters, digits, `-` and `_`, 1–64 characters, with no duplicates.
+- Every token is at least 32 characters from `A-Z a-z 0-9 - _`. The command above produces 43.
+- No token is used by two displays, and the admin token is not also a display token.
+
+A display that is not listed gets `401`. Displays must be configured before use.
+
+### Default: fail closed
+
+| Configuration | Result |
+|---|---|
+| `FRAMEFLOW_ADMIN_TOKEN` set | Starts. Logs `auth=enabled displays=<count>`. With no display tokens, it logs a warning and every display request gets `401`. |
+| No admin token | **Does not start**: `FRAMEFLOW_ADMIN_TOKEN is required (or set FRAMEFLOW_AUTH_DISABLED=true)`. |
+| `FRAMEFLOW_AUTH_DISABLED=true` | Starts with every route open and logs a warning. Use it only for local development. |
+| `FRAMEFLOW_AUTH_DISABLED=true` and any token set | **Does not start.** The configuration contradicts itself. |
+
+The bind address does not change any of this. A FrameFlow bound to `127.0.0.1` behind
+`cloudflared` is still reachable from the internet.
+
+### Errors
+
+Every authentication failure returns the same response:
+
+```
+HTTP/1.1 401 Unauthorized
+www-authenticate: Bearer
+cache-control: no-store
+
+{"detail": "Missing or invalid token."}
+```
+
+That includes a missing token, a wrong token, another display's token, and an unknown
+`display_id`, so the response does not reveal which display IDs exist. Tokens are compared in
+constant time. Authentication runs before anything else, so a caller without a token never sees
+`503`, `404` or `409`. Failures are logged at WARNING as `auth_failed: scope=...`, without the
+token.
+
+## Use the admin token
 
 ```bash
-curl http://<server-lan-ip>:8000/health
+export FRAMEFLOW_ADMIN_TOKEN=<admin token>
+curl -H "Authorization: Bearer $FRAMEFLOW_ADMIN_TOKEN" https://frameflow.example.com/status
+curl -X POST -H "Authorization: Bearer $FRAMEFLOW_ADMIN_TOKEN" https://frameflow.example.com/sync
 ```
 
-> **Note:** `FRAMEFLOW_HOST` and `FRAMEFLOW_PORT` are read by the `uv run frameflow` startup command. They are ignored when invoking `uvicorn` directly — pass `--host` and `--port` manually in that case.
+## Rotate a token
 
-## Display ID security
+Settings are read only at startup.
 
-FrameFlow does not authenticate display clients. Any client that can reach the server can request photos.
+1. Generate a new token (command above).
+2. Replace it in `.env` or the container environment, then restart FrameFlow (for example,
+   `docker compose up -d` or `docker restart frameflow`).
+3. **Display token:** edit that display's DAKboard Photo URL block and paste the new URL
+   (see [Display Client Setup](display-setup.md)). Until you do, that display gets `401` and
+   shows a broken or last-cached image. Other displays are unaffected.
+4. **Admin token:** update the scripts or shell profile that send it.
 
-Using a UUID as the `display_id` provides practical obscurity: an attacker would need to guess a random 128-bit value. This is not a substitute for network-level access control, but it reduces casual exposure.
+To revoke a display, remove its pair and restart.
 
-Generate a UUID display ID:
+Rotate a display token whenever its URL may have been exposed: a shared screenshot, a DAKboard
+account someone else can see, or a log you do not control (below).
 
-```bash
-python3 -c "import uuid; print(uuid.uuid4())"
-# e.g. f47ac10b-58cc-4372-a567-0e02b2c3d479
-```
+## Where tokens can leak
 
-Configure your display client to call:
+| Place | What FrameFlow does |
+|---|---|
+| uvicorn access log | uvicorn logs request paths with their query strings. FrameFlow redacts every `token=` value to `token=REDACTED` on the `uvicorn.access` logger. This covers the Docker image and `uv run frameflow`. |
+| FrameFlow's own logs | Never contain tokens. The settings hold tokens as secret values, so `repr` and tracebacks do not show them. |
+| A custom uvicorn `--log-config`, gunicorn, or another ASGI server | **Not covered.** The redaction is attached to `uvicorn.access` only. |
+| Cloudflare (Security Events, analytics, Logpush) | **Not controllable.** Cloudflare records full request URLs, including display tokens. The admin token is header-only, and Cloudflare does not log `Authorization` by default. |
+| nginx or Caddy access logs | **Not controllable.** The default formats include the query string. Use a log format without it, or turn access logging off for `/displays/`. |
+| DAKboard | **Not controllable.** The token URL is stored in the DAKboard screen configuration and is visible to anyone with that DAKboard account. DAKboard does not document whether its servers or the device fetch the image. |
 
-```
-GET http://<server>:8000/displays/f47ac10b-58cc-4372-a567-0e02b2c3d479/photo
-```
+Display tokens give read-only access to one display's rotation, so a leaked display token
+exposes one display's photos until it is rotated.
 
-Treat this URL as a credential. Do not share it publicly.
+## Cloudflare Access (optional extra layer)
 
-## Internet exposure
+Cloudflare Access can sit in front of FrameFlow as defence in depth. It does not replace
+FrameFlow's tokens.
 
-If FrameFlow must be accessible over the internet, place it behind a reverse proxy with TLS and authentication. FrameFlow itself is not involved in this layer.
+- **Admin routes:** create an Access application for the FrameFlow hostname with an identity
+  policy (for example, your email address). Scripts then need an Access
+  [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/)
+  (`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers) on a policy whose action is
+  **Service Auth**, in addition to FrameFlow's admin token.
+- **Display path:** DAKboard cannot complete an Access login, and it has no documented way to
+  send service-token headers. Create a second Access application scoped to
+  `<hostname>/displays/` with a **Bypass** policy. Cloudflare documents that Bypass
+  "does not enforce any Access security controls and requests are not logged"
+  ([policies](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)).
+  On that path, the FrameFlow display token is the only control.
+
+If the Bypass ever stops applying, the display shows a broken image. Nothing is exposed.
+
+## Network binding
+
+`FRAMEFLOW_HOST` (default `127.0.0.1`) controls where `uv run frameflow` listens. The Docker
+image always listens on `0.0.0.0` inside the container; publish the port only where needed.
+
+| Deployment | Binding |
+|---|---|
+| Cloudflare Tunnel (`cloudflared` on the same host) | `127.0.0.1`, or publish the container port on `127.0.0.1` only |
+| Reverse proxy on the same host | `127.0.0.1` |
+| Another device on the LAN calls FrameFlow directly | `0.0.0.0` or the server's LAN IP |
+
+Tokens are required in every case.
+
+> **Note:** `FRAMEFLOW_HOST` and `FRAMEFLOW_PORT` are read by `uv run frameflow`. They are
+> ignored when you run `uvicorn` directly; pass `--host` and `--port` in that case.
+
+## Reverse proxy examples
+
+A reverse proxy adds TLS. FrameFlow still checks the tokens itself.
 
 ### nginx
 
@@ -85,13 +169,13 @@ server {
     ssl_certificate     /etc/ssl/certs/frameflow.crt;
     ssl_certificate_key /etc/ssl/private/frameflow.key;
 
-    # Optional: restrict to known IPs
-    # allow 203.0.113.0/24;
-    # deny all;
-
-    # Optional: HTTP Basic Auth
-    # auth_basic "FrameFlow";
-    # auth_basic_user_file /etc/nginx/.htpasswd;
+    # Display URLs carry tokens in the query string: keep them out of the access log.
+    location /displays/ {
+        access_log off;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:8000;
@@ -105,17 +189,8 @@ server {
 
 ```caddyfile
 frameflow.example.com {
-    # Optional: restrict to known IPs
-    # @blocked not remote_ip 203.0.113.0/24
-    # respond @blocked 403
-
-    # Optional: HTTP Basic Auth
-    # basicauth {
-    #     user $2a$14$...
-    # }
-
+    # Caddy does not write access logs unless a `log` directive is added. If you add one,
+    # leave the query string out of it, because display URLs carry tokens.
     reverse_proxy 127.0.0.1:8000
 }
 ```
-
-When using a reverse proxy, keep FrameFlow bound to `127.0.0.1` (the default) so it is not directly reachable.

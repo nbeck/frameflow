@@ -1,6 +1,6 @@
 # ADR-0010: Display Client Architecture
 
-- Status: Accepted
+- Status: Accepted. Security posture, unknown display IDs and thumbnail `Cache-Control` amended by ADR-0011.
 - Date: 2026-06-29
 
 ## Context
