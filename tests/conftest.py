@@ -1,15 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared pytest configuration for FrameFlow tests."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from frameflow.api.dependencies import get_auth_config, get_settings
 from frameflow.metadata import register_image_formats
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
+
+
+@pytest.fixture(autouse=True)
+def _auth_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run tests with FRAMEFLOW_AUTH_DISABLED=true unless they configure tokens.
+
+    Authentication is on by default (ADR-0011). Tests of auth itself override
+    get_auth_config or clear this variable.
+    """
+
+    for name in ("FRAMEFLOW_ADMIN_TOKEN", "FRAMEFLOW_DISPLAY_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FRAMEFLOW_AUTH_DISABLED", "true")
+    get_settings.cache_clear()
+    get_auth_config.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_auth_config.cache_clear()
 
 
 def _write_heic(path: Path, size: tuple[int, int]) -> Path:

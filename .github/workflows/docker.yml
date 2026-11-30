@@ -64,14 +64,28 @@ jobs:
           size=$(docker image inspect frameflow/frameflow:base --format '{{.Size}}')
           echo "Base branch (${{ github.base_ref }}) image size: ${size} bytes ($((size / 1024 / 1024)) MiB)"
 
+      - name: Generate throwaway tokens
+        run: |
+          # ADR-0011: FrameFlow does not start without an admin token. These tokens exist only
+          # for this job; masking keeps them out of the job log anyway.
+          admin=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+          display=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+          echo "::add-mask::${admin}"
+          echo "::add-mask::${display}"
+          echo "SMOKE_ADMIN_TOKEN=${admin}" >> "$GITHUB_ENV"
+          echo "SMOKE_DISPLAY_TOKEN=${display}" >> "$GITHUB_ENV"
+
       - name: Run container and wait for healthy
         run: |
           # Startup validation (config/loader.py validate_settings) requires the photo library
-          # to exist as a directory. The database and generated files use their defaults
-          # (data/frameflow.db and data/generated), under the image's /app/data volume.
+          # to exist as a directory and an admin token. The database and generated files use
+          # their defaults (data/frameflow.db and data/generated), under the /app/data volume.
+          # /health is open, so the image's HEALTHCHECK needs no token.
           docker run -d --name frameflow-smoke \
             --tmpfs /photos:rw,mode=1777 \
             -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
+            -e FRAMEFLOW_ADMIN_TOKEN="${SMOKE_ADMIN_TOKEN}" \
+            -e FRAMEFLOW_DISPLAY_TOKENS="smoke=${SMOKE_DISPLAY_TOKEN}" \
             frameflow/frameflow:smoke
           for attempt in $(seq 1 30); do
             status=$(docker inspect --format '{{.State.Health.Status}}' frameflow-smoke)
@@ -90,24 +104,52 @@ jobs:
           test "${user}" = "frameflow"
           docker exec frameflow-smoke python -c "import sys, pillow_heif, PIL; print(sys.version.split()[0], 'Pillow', PIL.__version__, 'pillow-heif', pillow_heif.__version__)"
 
-      - name: Serve a display JPEG
+      - name: Serve a display JPEG with tokens
         run: |
           # One synthetic JPEG in the library, a manual sync, then the display endpoint. The
           # container user (frameflow) writes the photo, so this also checks /photos is writable.
           docker exec frameflow-smoke python -c "from PIL import Image; Image.new('RGB', (2400, 1600), (40, 120, 200)).save('/photos/smoke.jpg')"
-          docker exec -i frameflow-smoke python - <<'PY'
+          docker exec -i \
+            -e SMOKE_ADMIN_TOKEN -e SMOKE_DISPLAY_TOKEN \
+            frameflow-smoke python - <<'PY'
           import json
+          import os
           import pathlib
+          import urllib.error
           import urllib.request
 
           base = "http://127.0.0.1:8000"
-          with urllib.request.urlopen(urllib.request.Request(base + "/sync", method="POST")) as r:
+          admin = {"Authorization": "Bearer " + os.environ["SMOKE_ADMIN_TOKEN"]}
+          display_token = os.environ["SMOKE_DISPLAY_TOKEN"]
+
+
+          def status(path, headers=None, method="GET"):
+              request = urllib.request.Request(base + path, headers=headers or {}, method=method)
+              try:
+                  with urllib.request.urlopen(request) as r:
+                      return r.status
+              except urllib.error.HTTPError as exc:
+                  return exc.code
+
+
+          # Without a valid token every protected route is 401; /health stays open.
+          assert status("/health") == 200
+          assert status("/status") == 401
+          assert status("/sync", method="POST") == 401
+          assert status("/displays/smoke/photo.jpg") == 401
+          assert status("/displays/smoke/photo.jpg?token=wrong") == 401
+          assert status("/displays/smoke/photo.jpg?token=" + os.environ["SMOKE_ADMIN_TOKEN"]) == 401
+          print("unauthenticated requests: 401")
+
+          request = urllib.request.Request(base + "/sync", headers=admin, method="POST")
+          with urllib.request.urlopen(request) as r:
               body = json.load(r)
           print("sync:", body)
           assert body["photos_processed"] == 1, body
 
           # urlopen raises on any non-2xx status.
-          with urllib.request.urlopen(base + "/displays/smoke/photo") as r:
+          url = base + "/displays/smoke/photo.jpg?token=" + display_token + "&f=.jpg"
+          with urllib.request.urlopen(url) as r:
               content_type = r.headers["Content-Type"]
               print("display:", r.status, content_type, "X-Photo-Id:", r.headers["X-Photo-Id"])
               data = r.read()
@@ -120,3 +162,29 @@ jobs:
           print("generated:", [str(path) for path in generated])
           assert len(generated) == 1, generated
           PY
+
+      - name: Tokens never appear in container logs
+        run: |
+          # uvicorn's access log records query strings; FrameFlow redacts token values.
+          docker logs frameflow-smoke > container.log 2>&1
+          if grep -F -e "${SMOKE_ADMIN_TOKEN}" -e "${SMOKE_DISPLAY_TOKEN}" container.log > /dev/null; then
+            echo "A token appears in the container logs"
+            exit 1
+          fi
+          grep -F 'token=REDACTED' container.log
+          grep -F 'auth=enabled displays=1' container.log
+
+      - name: Startup fails without an admin token
+        run: |
+          # ADR-0011: fail closed. No tokens and no FRAMEFLOW_AUTH_DISABLED must not start.
+          set +e
+          docker run --name frameflow-no-token \
+            --tmpfs /photos:rw,mode=1777 \
+            -e FRAMEFLOW_PHOTO_LIBRARY=/photos \
+            frameflow/frameflow:smoke > no-token.log 2>&1
+          code=$?
+          set -e
+          cat no-token.log
+          echo "exit code: ${code}"
+          test "${code}" -ne 0
+          grep -F 'FRAMEFLOW_ADMIN_TOKEN is required' no-token.log

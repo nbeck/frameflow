@@ -6,62 +6,71 @@ This guide covers configuring a display client (DAKboard or any HTTP-capable dis
 
 Before configuring a display client:
 
-- FrameFlow is running and reachable from the display client's network
+- FrameFlow is running and reachable from where the display fetches images. For DAKboard,
+  that means a public HTTPS hostname such as a Cloudflare Tunnel (see [Configure DAKboard](#configure-dakboard)).
 - At least one photo has been synchronized (`POST /sync` or background sync enabled)
-- LAN binding is configured if the display client is on a different machine (see [Security Operations](security.md))
+- The display has a token in `FRAMEFLOW_DISPLAY_TOKENS` (see [Security Operations](security.md))
 
-Verify FrameFlow is reachable from the display client's network:
+Verify FrameFlow is reachable (no token needed):
 
 ```bash
-curl http://<server-ip>:8000/health
+curl https://<frameflow-host>/health
 # {"status":"ok"}
 ```
 
-## Choosing a display ID
+## Choose a display ID and token
 
-The `display_id` identifies a specific display client. FrameFlow uses it to maintain a separate rotation history per display, so each screen shows photos in its own sequence.
+The `display_id` identifies a specific display client. FrameFlow uses it to maintain a separate
+rotation history per display, so each screen shows photos in its own sequence.
 
-### Friendly names
-
-Friendly names are readable and easy to reference in logs:
+Use a readable name: letters, digits, hyphens and underscores, 1–64 characters, no spaces.
 
 ```
 kitchen
 office
-bedroom
-living-room
-hallway-frame
+grandma-living-room
 ```
 
-Rules: letters, digits, hyphens, and underscores only; 1–64 characters. No spaces.
-
-### UUID display IDs
-
-UUIDs provide practical obscurity — useful when FrameFlow is accessible from outside your immediate LAN:
+The display ID is not a secret. The token is. Generate one token per display:
 
 ```bash
-python3 -c "import uuid; print(uuid.uuid4())"
-# e.g. f47ac10b-58cc-4372-a567-0e02b2c3d479
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-See [Security Operations](security.md) for the full guidance on when this matters.
+Add each pair to `FRAMEFLOW_DISPLAY_TOKENS` and restart FrameFlow:
 
-### Recommendation
+```env
+FRAMEFLOW_DISPLAY_TOKENS=kitchen=<kitchen token>,grandma-living-room=<grandma token>
+```
 
-Use friendly names for home LAN deployments. Use UUIDs if FrameFlow is exposed beyond the local network.
+A display that is not listed gets `401`.
+
+## Display URL format
+
+```
+https://<frameflow-host>/displays/<display_id>/photo.jpg?token=<token>
+```
+
+`/displays/<display_id>/photo` (without `.jpg`) serves the same image. Clients that can send
+headers can use `Authorization: Bearer <token>` instead of the query string, which keeps the
+token out of URLs and logs.
+
+Treat the full URL as a password: anyone with it can fetch that display's photos.
 
 ## Validate the endpoint
 
-Before configuring your display client, confirm the endpoint responds correctly:
+Before configuring your display client, confirm the endpoint responds correctly. The route
+answers `GET` only (a `HEAD` request such as `curl -I` returns `405`), so print the response
+headers of a `GET`:
 
 ```bash
-curl -I http://<server-ip>:8000/displays/kitchen/photo
+curl -s -D - -o /dev/null "https://<frameflow-host>/displays/kitchen/photo.jpg?token=<token>"
 ```
 
 Expected response:
 
 ```
-HTTP/1.1 200 OK
+HTTP/2 200
 content-type: image/jpeg
 cache-control: no-store, max-age=0
 x-photo-id: <content-hash>
@@ -70,7 +79,7 @@ x-photo-id: <content-hash>
 Save the photo to disk to confirm it is the correct image:
 
 ```bash
-curl -o /tmp/test.jpg http://<server-ip>:8000/displays/kitchen/photo
+curl -o /tmp/test.jpg "https://<frameflow-host>/displays/kitchen/photo.jpg?token=<token>"
 open /tmp/test.jpg
 ```
 
@@ -78,20 +87,25 @@ Call the endpoint a second time. The `x-photo-id` header should change if there 
 
 ## Configure DAKboard
 
+### What DAKboard requires
+
+DAKboard's [Photo URL block documentation](https://dakboard.freshdesk.com/support/solutions/articles/35000140022-add-a-single-photo-or-logo-to-dakboard)
+says the block "only works with Secure Websites, HTTPS, with valid security certificates",
+"cannot be used with locally hosted images", and that the URL must end in `.jpg`. A LAN
+address such as `http://192.168.1.10:8000` does not work. Use the HTTPS tunnel hostname.
+
+DAKboard has no documented way to send request headers, so the token goes in the URL.
+
 ### Photo URL block
 
-In DAKboard, add a **Photo** or **Image** block and configure the URL to:
+In DAKboard, add a **Photo** block with a URL source and paste the display URL. Try these
+forms in order and keep the first one that DAKboard accepts and renders:
 
-```
-http://<server-ip>:8000/displays/<display_id>/photo
-```
+1. `https://<frameflow-host>/displays/<display_id>/photo.jpg?token=<token>`
+2. `https://<frameflow-host>/displays/<display_id>/photo.jpg?token=<token>&f=.jpg`
+   (FrameFlow ignores `f`; it only makes the whole URL end in `.jpg`)
 
-Examples:
-
-```
-http://192.168.1.10:8000/displays/kitchen/photo
-http://192.168.1.10:8000/displays/office/photo
-```
+If neither works, record it on issue #105. A path-token form needs an ADR-0011 amendment first.
 
 DAKboard fetches the URL on each refresh cycle and displays the returned image.
 
@@ -111,21 +125,41 @@ Recommended values:
 
 FrameFlow returns `Cache-Control: no-store, max-age=0` on this endpoint, so DAKboard will always fetch a fresh image regardless of browser-level caching.
 
+### Changing a token
+
+After rotating a display token (see [Security Operations](security.md#rotate-a-token)), edit
+the DAKboard Photo block and paste the new URL. Until then the display gets `401`.
+
 ## Multi-display setup
 
-Each display uses its own `display_id`. FrameFlow maintains an independent rotation history per display, so a photo shown on the kitchen display does not affect when the office display shows the same photo.
+Each display uses its own `display_id` and token. FrameFlow maintains an independent rotation history per display, so a photo shown on the kitchen display does not affect when the office display shows the same photo.
 
-Example configuration for a three-display home:
+Example configuration for three displays:
 
 | Display | display_id | URL |
 |---|---|---|
-| Kitchen | `kitchen` | `http://192.168.1.10:8000/displays/kitchen/photo` |
-| Office | `office` | `http://192.168.1.10:8000/displays/office/photo` |
-| Bedroom | `bedroom` | `http://192.168.1.10:8000/displays/bedroom/photo` |
+| Kitchen | `kitchen` | `https://<frameflow-host>/displays/kitchen/photo.jpg?token=<kitchen token>` |
+| Office | `office` | `https://<frameflow-host>/displays/office/photo.jpg?token=<office token>` |
+| Grandma | `grandma-living-room` | `https://<frameflow-host>/displays/grandma-living-room/photo.jpg?token=<grandma token>` |
 
 All three can be configured simultaneously. Each will cycle through the full photo library independently.
 
 ## Troubleshooting
+
+### 401 — Missing or invalid token
+
+```json
+{"detail": "Missing or invalid token."}
+```
+
+The same response covers every case, so check each:
+
+1. The token in the URL matches the one paired with this `display_id` in `FRAMEFLOW_DISPLAY_TOKENS`.
+2. The `display_id` in the URL is listed there. A typo such as `kitcen` gets `401`.
+3. FrameFlow was restarted after the setting changed.
+4. You used the display token, not the admin token. The admin token does not work on display URLs.
+
+FrameFlow logs each failure as `auth_failed: scope=display display_id=<id>`.
 
 ### 503 — No photos available
 
@@ -133,16 +167,16 @@ All three can be configured simultaneously. Each will cycle through the full pho
 {"detail": "No photos available."}
 ```
 
-The photo library is empty or sync has not run. Trigger a sync:
+The photo library is empty or sync has not run. Trigger a sync with the admin token:
 
 ```bash
-curl -X POST http://<server-ip>:8000/sync
+curl -X POST -H "Authorization: Bearer $FRAMEFLOW_ADMIN_TOKEN" https://<frameflow-host>/sync
 ```
 
 Then check the photo count:
 
 ```bash
-curl http://<server-ip>:8000/status
+curl -H "Authorization: Bearer $FRAMEFLOW_ADMIN_TOKEN" https://<frameflow-host>/status
 # {"status":"ok","photo_count":42,...}
 ```
 
@@ -172,29 +206,26 @@ The `display_id` contains characters that are not allowed (e.g. a space, slash, 
 Symptoms: DAKboard shows a broken image or the curl command times out.
 
 1. Confirm FrameFlow is running: `curl http://127.0.0.1:8000/health` from the server itself.
-2. Check `FRAMEFLOW_HOST`. If it is set to `127.0.0.1`, the server is not listening on the LAN interface. Change it to `0.0.0.0` and restart. See [Security Operations](security.md).
-3. Confirm the server IP address. Use `ip addr` (Linux) or `ipconfig` (macOS/Windows) to find the LAN IP.
-4. Check firewall rules on the server for port 8000.
+2. Confirm the tunnel or proxy is up: `curl https://<frameflow-host>/health` from another network.
+3. Check that DAKboard uses the `https://` hostname, not a LAN address (DAKboard cannot load local images).
 
 ### Photos not changing
 
 The display shows the same photo on every refresh.
 
-1. Confirm there is more than one photo: `curl http://<server-ip>:8000/status` → `photo_count` should be > 1.
-2. Confirm the cache header on the display endpoint: `curl -I http://<server-ip>:8000/displays/<id>/photo` → should show `cache-control: no-store, max-age=0`.
+1. Confirm there is more than one photo: `GET /status` (admin token) → `photo_count` should be > 1.
+2. Confirm the cache header on the display endpoint (see [Validate the endpoint](#validate-the-endpoint)) → `cache-control: no-store, max-age=0`.
 3. Check the DAKboard refresh interval — if it is set very long (e.g. 24 hours), photos will appear static.
 4. Confirm the `display_id` in the URL matches what you expect. Two displays using the same `display_id` share a rotation history and advance it together.
-
-### display_id typos
-
-If you misconfigure a `display_id` (e.g. `kitcen` instead of `kitchen`), FrameFlow will start a new independent rotation history under that ID. The endpoint will still return photos — there is no error. Check the `display_id` in your URL if rotation seems out of sync with another display.
 
 ## Manual validation checklist
 
 The following steps require physical hardware and cannot be verified programmatically.
 
-- [ ] DAKboard Photo block configured with `http://<server-ip>:8000/displays/<display_id>/photo`
-- [ ] DAKboard loads and displays an image from FrameFlow (not a broken image placeholder)
+- [ ] H1: DAKboard Photo block accepts and renders the token URL. Record which form worked (1: `photo.jpg?token=<t>`, 2: `photo.jpg?token=<t>&f=.jpg`)
+- [ ] H2: In Cloudflare (Security → Events or Analytics), record whether display requests come from the display's home IP (device fetch) or a cloud provider ASN (DAKboard server fetch)
+- [ ] H3: Record whether DAKboard sends `HEAD` before `GET` (FrameFlow access log shows `"HEAD /displays/... 405"`). If it does, ADR-0011 needs an amendment
+- [ ] A wrong token in the DAKboard URL shows a broken image, and FrameFlow logs `auth_failed`
 - [ ] Image changes after the configured refresh interval elapses
 - [ ] After N refresh cycles, photos rotate through the library without repetition before cycling back
 - [ ] Multiple DAKboard panels configured with different `display_id` values show independent rotation sequences

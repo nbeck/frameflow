@@ -8,6 +8,9 @@ services:
       - .env.example
     environment:
       FRAMEFLOW_ENV: development
+      # Local development only: every route is open (ADR-0011), so the port is published on
+      # 127.0.0.1 below and is not reachable from the LAN.
+      FRAMEFLOW_AUTH_DISABLED: "true"
     command:
       - uvicorn
       - frameflow.api.app:app
@@ -17,8 +20,9 @@ services:
       - "8000"
       - --reload
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./src:/app/src
-      - ./frameflow-data:/app/frameflow-data
+      # The image's data volume: data/frameflow.db and data/generated resolve under /app/data.
+      - ./data:/app/data
     restart: unless-stopped

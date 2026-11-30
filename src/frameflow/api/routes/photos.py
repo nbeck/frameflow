@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 
-from frameflow.api.dependencies import get_photo_service
+from frameflow.api.dependencies import get_photo_service, require_admin_token
 from frameflow.api.schemas import PhotoSummary
 from frameflow.infrastructure.logging import get_logger
 from frameflow.metadata import register_image_formats
@@ -19,7 +19,7 @@ register_image_formats()
 
 _logger = get_logger("frameflow.api")
 
-router = APIRouter(prefix="/photos", tags=["photos"])
+router = APIRouter(prefix="/photos", tags=["photos"], dependencies=[Depends(require_admin_token)])
 
 
 @router.get("", response_model=list[PhotoSummary])
@@ -73,12 +73,14 @@ def photo_thumbnail(
     return Response(
         content=buffer.getvalue(),
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400, immutable"},
+        # private: behind the admin token, so shared caches must not store it (ADR-0011).
+        headers={"Cache-Control": "private, max-age=86400, immutable"},
     )
 
 
 @router.get(
     "/next",
+    deprecated=True,
     response_class=FileResponse,
     responses={
         200: {

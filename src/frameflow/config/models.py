@@ -1,9 +1,10 @@
 """Typed configuration models for FrameFlow."""
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .defaults import (
+    DEFAULT_AUTH_DISABLED,
     DEFAULT_DATABASE_PATH,
     DEFAULT_DISPLAY_MAX_EDGE,
     DEFAULT_ENVIRONMENT,
@@ -40,3 +41,9 @@ class Settings(BaseSettings):
 
     sync_enabled: bool = Field(default=DEFAULT_SYNC_ENABLED)
     sync_interval_seconds: int = Field(default=DEFAULT_SYNC_INTERVAL_SECONDS, gt=0)
+
+    # ADR-0011. Plain secret strings: the display pairs are parsed by
+    # loader.parse_display_tokens, never by pydantic, whose errors would echo the value.
+    admin_token: SecretStr | None = Field(default=None)
+    display_tokens: SecretStr | None = Field(default=None)
+    auth_disabled: bool = Field(default=DEFAULT_AUTH_DISABLED)

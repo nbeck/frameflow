@@ -23,7 +23,7 @@ Sensitive data includes:
 
 ## Token model
 
-Display URLs may require long-lived tokens because display clients often have limited authentication support. These tokens should be scoped to display delivery, not admin actions.
+Implemented in ADR-0011. Each display has a long-lived token in `FRAMEFLOW_DISPLAY_TOKENS`, sent in the display URL because DAKboard cannot send headers. Display tokens are scoped to one display's delivery route. Admin routes need a separate admin token sent only as a Bearer header. `/health` is the only open route. See [Security Operations](../operations/security.md).
 
 ## Secrets
 
@@ -31,7 +31,7 @@ Secrets should be provided through environment variables, mounted secret files, 
 
 ## Remote access
 
-Remote access is out of scope for the initial release. Users who expose FrameFlow outside their local network should place it behind a trusted reverse proxy and authentication layer until native admin auth is implemented.
+FrameFlow authenticates every route except `/health`, but it does not terminate HTTPS. Expose it through Cloudflare Tunnel or a reverse proxy. Cloudflare Access can be added in front of the admin routes as an extra layer.
 
 ## Logging
 

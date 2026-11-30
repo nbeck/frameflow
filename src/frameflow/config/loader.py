@@ -1,9 +1,15 @@
 """Configuration loading utilities."""
 
+import re
 from pathlib import Path
 
 from .exceptions import ConfigurationError
 from .models import Settings
+
+# ADR-0011. The display ID pattern matches the display route's path pattern.
+DISPLAY_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,}$")
+_TOKEN_RULE = "at least 32 characters from A-Z, a-z, 0-9, '-' and '_'"  # noqa: S105 (help text)
 
 
 def load_settings() -> Settings:
@@ -12,8 +18,80 @@ def load_settings() -> Settings:
     return Settings()
 
 
+def admin_token(settings: Settings) -> str | None:
+    """Return the configured admin token, treating an empty value as unset."""
+
+    if settings.admin_token is None:
+        return None
+    return settings.admin_token.get_secret_value().strip() or None
+
+
+def parse_display_tokens(settings: Settings) -> dict[str, str]:
+    """Parse FRAMEFLOW_DISPLAY_TOKENS (comma-separated display_id=token pairs).
+
+    Error messages name the display ID or the pair position, never a token value.
+    """
+
+    raw = settings.display_tokens.get_secret_value() if settings.display_tokens else ""
+    tokens: dict[str, str] = {}
+    for position, item in enumerate(raw.split(","), start=1):
+        item = item.strip()
+        if not item:
+            continue
+        display_id, separator, token = item.partition("=")
+        display_id, token = display_id.strip(), token.strip()
+        if not separator:
+            raise ConfigurationError(
+                f"FRAMEFLOW_DISPLAY_TOKENS entry {position} is not a display_id=token pair"
+            )
+        if not DISPLAY_ID_PATTERN.match(display_id):
+            raise ConfigurationError(
+                f"FRAMEFLOW_DISPLAY_TOKENS entry {position} has an invalid display_id "
+                "(letters, digits, '-' and '_', 1-64 characters)"
+            )
+        if display_id in tokens:
+            raise ConfigurationError(
+                f"FRAMEFLOW_DISPLAY_TOKENS lists display_id {display_id} more than once"
+            )
+        if not TOKEN_PATTERN.match(token):
+            raise ConfigurationError(
+                f"FRAMEFLOW_DISPLAY_TOKENS token for {display_id} must be {_TOKEN_RULE}"
+            )
+        if token in tokens.values():
+            raise ConfigurationError(
+                f"FRAMEFLOW_DISPLAY_TOKENS token for {display_id} "
+                "is already used by another display"
+            )
+        tokens[display_id] = token
+    return tokens
+
+
+def validate_auth_settings(settings: Settings) -> None:
+    """Raise ConfigurationError if the authentication settings are unusable (ADR-0011)."""
+
+    admin = admin_token(settings)
+    displays = parse_display_tokens(settings)
+
+    if settings.auth_disabled:
+        if admin is not None or displays:
+            raise ConfigurationError(
+                "FRAMEFLOW_AUTH_DISABLED=true cannot be combined with "
+                "FRAMEFLOW_ADMIN_TOKEN or FRAMEFLOW_DISPLAY_TOKENS"
+            )
+        return
+
+    if admin is None:
+        raise ConfigurationError(
+            "FRAMEFLOW_ADMIN_TOKEN is required (or set FRAMEFLOW_AUTH_DISABLED=true)"
+        )
+    if not TOKEN_PATTERN.match(admin):
+        raise ConfigurationError(f"FRAMEFLOW_ADMIN_TOKEN must be {_TOKEN_RULE}")
+    if admin in displays.values():
+        raise ConfigurationError("FRAMEFLOW_ADMIN_TOKEN must not also be a display token")
+
+
 def validate_settings(settings: Settings) -> None:
-    """Raise ConfigurationError if settings reference invalid paths."""
+    """Raise ConfigurationError if settings reference invalid paths or unusable tokens."""
 
     library = Path(settings.photo_library)
     if not library.exists():
@@ -34,3 +112,5 @@ def validate_settings(settings: Settings) -> None:
         )
     if generated.exists() and not generated.is_dir():
         raise ConfigurationError(f"Generated files path is not a directory: {generated}")
+
+    validate_auth_settings(settings)

@@ -5,7 +5,13 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from frameflow.api.app import app
-from frameflow.config import ConfigurationError, Settings, load_settings, validate_settings
+from frameflow.config import (
+    ConfigurationError,
+    Settings,
+    load_settings,
+    parse_display_tokens,
+    validate_settings,
+)
 
 
 def test_default_settings() -> None:
@@ -150,3 +156,136 @@ def test_startup_raises_on_invalid_library(tmp_path: Path, monkeypatch: pytest.M
         TestClient(app, raise_server_exceptions=True),
     ):
         pass
+
+
+# --- Authentication settings (ADR-0011) ------------------------------------------------
+
+_ADMIN = "A" * 43
+_KITCHEN = "k" * 43
+_OFFICE = "o-" * 20
+
+
+def _auth_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **env: str) -> Settings:
+    monkeypatch.delenv("FRAMEFLOW_AUTH_DISABLED", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(f"FRAMEFLOW_{name.upper()}", value)
+    return Settings(photo_library=str(tmp_path))
+
+
+@pytest.mark.unit
+def test_auth_is_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FRAMEFLOW_AUTH_DISABLED", raising=False)
+
+    settings = Settings()
+
+    assert settings.auth_disabled is False
+    assert settings.admin_token is None
+    assert settings.display_tokens is None
+
+
+@pytest.mark.unit
+def test_parse_display_tokens_trims_and_skips_empty_items(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _auth_settings(
+        monkeypatch, tmp_path, display_tokens=f" kitchen = {_KITCHEN} ,, office={_OFFICE},"
+    )
+
+    assert parse_display_tokens(settings) == {"kitchen": _KITCHEN, "office": _OFFICE}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raw", ["", "  ", ","])
+def test_parse_display_tokens_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+) -> None:
+    assert parse_display_tokens(_auth_settings(monkeypatch, tmp_path, display_tokens=raw)) == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        (_KITCHEN, "entry 1 is not a display_id=token pair"),
+        (f"kit chen={_KITCHEN}", "entry 1 has an invalid display_id"),
+        (f"={_KITCHEN}", "entry 1 has an invalid display_id"),
+        ("kitchen=short-SECRET", "token for kitchen must be at least 32 characters"),
+        (f"kitchen={_KITCHEN[:-1]}!", "token for kitchen must be at least 32 characters"),
+        (f"kitchen={_KITCHEN},kitchen={_OFFICE}", "lists display_id kitchen more than once"),
+        (f"kitchen={_KITCHEN},office={_KITCHEN}", "token for office is already used"),
+    ],
+)
+def test_parse_display_tokens_rejects_without_echoing_tokens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str, message: str
+) -> None:
+    settings = _auth_settings(monkeypatch, tmp_path, display_tokens=raw)
+
+    with pytest.raises(ConfigurationError, match=message) as excinfo:
+        parse_display_tokens(settings)
+
+    for secret in (_KITCHEN, _KITCHEN[:-1], _OFFICE, "short-SECRET"):
+        assert secret not in str(excinfo.value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("admin", [None, "", "   "])
+def test_validate_requires_admin_token_when_auth_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, admin: str | None
+) -> None:
+    env = {} if admin is None else {"admin_token": admin}
+    settings = _auth_settings(monkeypatch, tmp_path, **env)
+
+    with pytest.raises(ConfigurationError, match="FRAMEFLOW_ADMIN_TOKEN is required"):
+        validate_settings(settings)
+
+
+@pytest.mark.unit
+def test_validate_rejects_short_admin_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _auth_settings(monkeypatch, tmp_path, admin_token="short-SECRET")  # noqa: S106
+
+    with pytest.raises(ConfigurationError, match="ADMIN_TOKEN must be at least") as excinfo:
+        validate_settings(settings)
+    assert "short-SECRET" not in str(excinfo.value)
+
+
+@pytest.mark.unit
+def test_validate_rejects_admin_token_reused_as_display_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _auth_settings(
+        monkeypatch, tmp_path, admin_token=_ADMIN, display_tokens=f"kitchen={_ADMIN}"
+    )
+
+    with pytest.raises(ConfigurationError, match="must not also be a display token"):
+        validate_settings(settings)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("env", [{"admin_token": _ADMIN}, {"display_tokens": f"k={_KITCHEN}"}])
+def test_validate_rejects_auth_disabled_with_tokens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: dict[str, str]
+) -> None:
+    settings = _auth_settings(monkeypatch, tmp_path, auth_disabled="true", **env)
+
+    with pytest.raises(ConfigurationError, match="cannot be combined"):
+        validate_settings(settings)
+
+
+@pytest.mark.unit
+def test_validate_accepts_tokens_and_hides_them_from_repr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = _auth_settings(
+        monkeypatch,
+        tmp_path,
+        admin_token=_ADMIN,
+        display_tokens=f"kitchen={_KITCHEN},office={_OFFICE}",
+    )
+
+    validate_settings(settings)
+
+    for secret in (_ADMIN, _KITCHEN, _OFFICE):
+        assert secret not in repr(settings)
+        assert secret not in str(settings.model_dump())
