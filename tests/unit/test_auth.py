@@ -6,9 +6,10 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2
 import pytest
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
@@ -98,7 +99,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         app.dependency_overrides.clear()
 
 
-def _assert_unauthorized(response: httpx.Response) -> None:
+def _assert_unauthorized(response: httpx2.Response) -> None:
     assert response.status_code == 401
     assert response.json() == UNAUTHORIZED_BODY
     assert response.headers["www-authenticate"] == "Bearer"
@@ -118,7 +119,7 @@ def _assert_unauthorized(response: httpx.Response) -> None:
     ids=["missing", "wrong", "display-token", "no-bearer-scheme", "query-token"],
 )
 def test_admin_routes_reject_without_admin_bearer(
-    client: TestClient, method: str, path: str, auth: dict[str, dict[str, str]]
+    client: TestClient, method: str, path: str, auth: dict[str, Any]
 ) -> None:
     _assert_unauthorized(client.request(method, path, **auth))
 
@@ -151,7 +152,7 @@ def test_health_is_open(client: TestClient) -> None:
     ids=["missing", "wrong", "other-display", "admin-query", "admin-bearer", "empty"],
 )
 def test_display_route_rejects_bad_tokens(
-    client: TestClient, path: str, auth: dict[str, dict[str, str]]
+    client: TestClient, path: str, auth: dict[str, Any]
 ) -> None:
     _assert_unauthorized(client.get(path, **auth))
 
@@ -177,7 +178,7 @@ def test_unknown_display_id_looks_like_wrong_token(client: TestClient) -> None:
     ids=["query", "query-jpg", "bearer", "trailing-f-param"],
 )
 def test_display_route_serves_with_its_token(
-    client: TestClient, request_kwargs: dict[str, object]
+    client: TestClient, request_kwargs: dict[str, Any]
 ) -> None:
     response = client.get(**request_kwargs)
 
@@ -226,8 +227,8 @@ def test_application_logs_never_contain_tokens(
     client.get("/status", headers={"Authorization": f"Bearer {KITCHEN}"})
     client.get("/config", params={"token": ADMIN})
 
-    # httpx is the test client, not FrameFlow: it logs the full request URL.
-    records = [record for record in caplog.records if record.name != "httpx"]
+    # httpx2 is the test client, not FrameFlow: it logs the full request URL.
+    records = [record for record in caplog.records if record.name != "httpx2"]
     assert any(record.name == "frameflow.api.auth" for record in records)
     logged = "\n".join(record.getMessage() for record in records)
     for token in (ADMIN, KITCHEN, OFFICE):
