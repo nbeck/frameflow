@@ -45,7 +45,6 @@ dev = [
   "mkdocs-material>=9.8.2",
   "types-PyYAML>=6.0",
   "httpx2>=2.17.0",
-  "httpx>=0.27",
 ]
 
 [project.scripts]
