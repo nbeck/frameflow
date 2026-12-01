@@ -24,29 +24,55 @@ class PhotoRepository:
         self._connection = connection
 
     def upsert(self, photo: Photo) -> None:
-        """Insert or update a photo.
+        """Store a photo found at its source_path (ADR-0012).
 
-        A row that already holds this content hash is updated in place, and its source_path
-        moves to the photo's path. That keeps the photo ID and its display history when a
-        file is renamed or moved, or when a duplicate takes over from a removed path.
-        Otherwise the row is matched by source_path: a new file, or a file edited in place.
+        A photo is identified by its content hash, and a stored row's hash is never
+        rewritten. In one transaction:
 
-        Raises PhotoConflictError if the write violates a constraint tied to this photo, for
-        example a path already held by a different photo. Nothing is written in that case.
+        1. If a row holding different content has this path, the path is freed: the row is
+           detached (source_path NULL, unavailable) if it has display history, so it keeps
+           its ID and history, and deleted otherwise. This covers a file edited in place and
+           a deleted photo's name reused by a different photo.
+        2. If a row already holds this content, it moves to this path and becomes available:
+           a rename or move, a duplicate taking over, a reverted edit, or a detached photo
+           whose content reappears.
+        3. Otherwise a new row is inserted.
+
+        Raises PhotoConflictError if the write still violates a constraint. Nothing is
+        written in that case.
         """
 
         values = (
             photo.library_id,
             str(photo.source_path),
-            photo.content_hash,
             photo.file_size,
             photo.width,
             photo.height,
             photo.image_format,
             photo.modified_at.isoformat() if photo.modified_at else "",
+            photo.content_hash,
         )
+        path_held_by_other_content = (str(photo.source_path), photo.content_hash)
 
         try:
+            self._connection.execute(
+                """
+                DELETE FROM photos
+                WHERE source_path = ? AND content_hash <> ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM photo_history WHERE photo_id = photos.content_hash
+                )
+                """,
+                path_held_by_other_content,
+            )
+            self._connection.execute(
+                """
+                UPDATE photos
+                SET source_path = NULL, available = 0, updated_at = CURRENT_TIMESTAMP
+                WHERE source_path = ? AND content_hash <> ?
+                """,
+                path_held_by_other_content,
+            )
             cursor = self._connection.execute(
                 """
                 UPDATE photos
@@ -62,7 +88,7 @@ class PhotoRepository:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE content_hash = ?
                 """,
-                (*values[:2], *values[3:], photo.content_hash),
+                values,
             )
             if cursor.rowcount == 0:
                 self._connection.execute(
@@ -70,26 +96,15 @@ class PhotoRepository:
                     INSERT INTO photos (
                         library_id,
                         source_path,
-                        content_hash,
                         file_size,
                         width,
                         height,
                         image_format,
                         modified_at,
+                        content_hash,
                         available
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-                    ON CONFLICT(source_path)
-                    DO UPDATE SET
-                        library_id = excluded.library_id,
-                        content_hash = excluded.content_hash,
-                        file_size = excluded.file_size,
-                        width = excluded.width,
-                        height = excluded.height,
-                        image_format = excluded.image_format,
-                        modified_at = excluded.modified_at,
-                        available = 1,
-                        updated_at = CURRENT_TIMESTAMP
                     """,
                     values,
                 )
@@ -100,7 +115,10 @@ class PhotoRepository:
         self._connection.commit()
 
     def get_by_id(self, photo_id: str) -> Photo | None:
-        """Return a photo by its canonical domain ID (currently stored as content_hash)."""
+        """Return a photo by its canonical domain ID (currently stored as content_hash).
+
+        A detached photo (no source path) is not returned.
+        """
 
         row = self._connection.execute(
             """
@@ -114,7 +132,7 @@ class PhotoRepository:
                 image_format,
                 modified_at
             FROM photos
-            WHERE content_hash = ?
+            WHERE content_hash = ? AND source_path IS NOT NULL
             """,
             (photo_id,),
         ).fetchone()
@@ -178,9 +196,11 @@ class PhotoRepository:
         return photos
 
     def list_paths(self) -> set[Path]:
-        """Return all stored photo source paths."""
+        """Return all stored photo source paths. Detached photos have none."""
 
-        rows = self._connection.execute("SELECT source_path FROM photos").fetchall()
+        rows = self._connection.execute(
+            "SELECT source_path FROM photos WHERE source_path IS NOT NULL"
+        ).fetchall()
 
         return {Path(str(row[0])) for row in rows}
 
@@ -208,7 +228,10 @@ class PhotoRepository:
         return updated
 
     def delete_missing(self, current_paths: set[Path]) -> int:
-        """Delete photos whose source paths are not in the current path set."""
+        """Delete photos whose source paths are not in the current path set.
+
+        Detached photos (no source path) are kept.
+        """
 
         existing_paths = self.list_paths()
         missing_paths = existing_paths - current_paths
