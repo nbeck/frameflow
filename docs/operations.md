@@ -284,13 +284,13 @@ FrameFlow uses SQLite. The database file location is set by `FRAMEFLOW_DATABASE_
 The database is initialized automatically on startup — schema and migrations are applied before
 the first request is served. Manual setup is not required.
 
-**Current schema version:** 5
+**Current schema version:** 6
 
 **Tables:**
 
 | Table | Purpose |
 |---|---|
-| `photos` | One row per known photo file. `available=1` means the file was present in the last sync. |
+| `photos` | One row per known photo, identified by its content hash. `available=1` means the file was present in the last sync. `source_path` is empty (`NULL`) for a detached photo: one whose path now holds different content, kept for its display history (ADR-0012). |
 | `photo_history` | One row per display event, keyed by photo id and client name. |
 | `schema_version` | Single-row version tracker for migration management. |
 
@@ -299,6 +299,31 @@ the first request is served. Manual setup is not required.
 Back up the database file while FrameFlow is stopped, or use SQLite's online backup API
 (`sqlite3 frameflow.db ".backup backup.db"`). The database is the only stateful artifact —
 original photo files live in the library directory you control.
+
+### Migrations and rollback
+
+Migrations run automatically at startup and are forward-only. Before the first migration step
+runs, FrameFlow copies the database to `<database>.v<old version>.bak` next to it (for a v5
+database, `data/frameflow.db.v5.bak`) and logs
+`Backed up schema v5 database before migrating: <path>`. An existing backup file is never
+overwritten, and no backup is written when no migration runs. Delete the backup yourself once
+you no longer need to roll back.
+
+To roll back after an upgrade:
+
+1. Stop FrameFlow (`docker compose down`, or stop the process).
+2. Replace the database with the backup, keeping the upgraded file in case you need it:
+
+   ```bash
+   mv data/frameflow.db data/frameflow.db.v6
+   cp data/frameflow.db.v5.bak data/frameflow.db
+   ```
+
+3. Start the previous image or release. Do not start an older release against the upgraded
+   database: it would re-stamp it with its own schema version without undoing the change.
+
+Display events recorded after the upgrade are lost by the rollback; photos are rediscovered by
+the next sync.
 
 ---
 
