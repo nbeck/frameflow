@@ -153,18 +153,25 @@ it is silently skipped and the loop continues on schedule.
 2. Extracts metadata (dimensions, format, content hash) from each file.
 3. Processes files in path order: shortest path first, ties broken alphabetically. The order
    does not depend on how the provider discovered the files.
-4. Upserts each photo into the database. A photo is identified by its content hash, so a
-   stored photo with the same hash is updated in place and its path moves to the new file.
-   A renamed or moved photo keeps its ID and display history. Otherwise `source_path` is the
-   upsert key (a new file, or a file edited in place).
+4. Upserts each photo into the database. A photo is identified by its content hash, and a
+   stored photo's hash never changes (ADR-0012):
+   - A stored photo with the same hash is updated in place and its path moves to the new
+     file. A renamed or moved photo keeps its ID and display history. This also covers two
+     photos that swapped names, or a cycle of renames.
+   - **Different content at a stored path** (a file edited in place, or a deleted photo's
+     name reused by a different photo) is a new photo with its own ID and no display history,
+     so it is shown next. The old photo is deleted if it was never displayed. If it was
+     displayed, it is kept with no path and out of rotation, so it gets its ID and history
+     back if its content reappears (for example, an edit is reverted).
+   - Otherwise the photo is inserted as new.
 5. **Duplicate content:** when several files hold the same bytes, the first in that order
    keeps the photo (so `IMG_0412.jpg` wins over `IMG_0412 copy.jpg`). The others are skipped
    and reported in `/status` with the error `DuplicateContent: same content as <path>`. If
    the kept file is removed, the next sync moves the photo to the remaining copy, with the
    same ID and history.
-6. A file that raises an `OSError` during metadata extraction, or that conflicts with
-   another stored photo (`PhotoConflictError`, for example two photos that swapped paths),
-   is skipped with a warning. The rest of the sync continues normally. Database failures
+6. A file that raises an `OSError` during metadata extraction, or whose write the database
+   rejects (`PhotoConflictError`, not expected in normal operation), is skipped with a
+   warning. The rest of the sync continues normally. Database failures
    that are not tied to one file (for example a locked or read-only database) still fail the
    sync.
 7. Files that were previously in the database but are no longer found on disk are marked
