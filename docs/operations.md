@@ -316,6 +316,15 @@ database, `data/frameflow.db.v5.bak`) and logs
 overwritten, and no backup is written when no migration runs. Delete the backup yourself once
 you no longer need to roll back.
 
+A rollback must restore the backup **and** the previous image together. Do not run only one
+of them:
+
+- The previous image does not undo a migration. Started against a v6 database, a v5 image
+  re-stamps it as schema v5 but keeps the rebuilt `photos` table. Detached photos (empty
+  `source_path`) then come back from the v5 code with the path `None`: their thumbnails fail
+  (`404 Photo file not found`), and sync treats `None` as a missing library path.
+- The backup alone, under the new image, is simply migrated again at the next start.
+
 To roll back after an upgrade:
 
 1. Stop FrameFlow (`docker compose down`, or stop the process).
@@ -326,8 +335,7 @@ To roll back after an upgrade:
    cp data/frameflow.db.v5.bak data/frameflow.db
    ```
 
-3. Start the previous image or release. Do not start an older release against the upgraded
-   database: it would re-stamp it with its own schema version without undoing the change.
+3. Start the previous image or release.
 
 Display events recorded after the upgrade are lost by the rollback; photos are rediscovered by
 the next sync.
