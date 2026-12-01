@@ -153,18 +153,25 @@ it is silently skipped and the loop continues on schedule.
 2. Extracts metadata (dimensions, format, content hash) from each file.
 3. Processes files in path order: shortest path first, ties broken alphabetically. The order
    does not depend on how the provider discovered the files.
-4. Upserts each photo into the database. A photo is identified by its content hash, so a
-   stored photo with the same hash is updated in place and its path moves to the new file.
-   A renamed or moved photo keeps its ID and display history. Otherwise `source_path` is the
-   upsert key (a new file, or a file edited in place).
+4. Upserts each photo into the database. A photo is identified by its content hash, and a
+   stored photo's hash never changes (ADR-0012):
+   - A stored photo with the same hash is updated in place and its path moves to the new
+     file. A renamed or moved photo keeps its ID and display history. This also covers two
+     photos that swapped names, or a cycle of renames.
+   - **Different content at a stored path** (a file edited in place, or a deleted photo's
+     name reused by a different photo) is a new photo with its own ID and no display history,
+     so it is shown next. The old photo is deleted if it was never displayed. If it was
+     displayed, it is kept with no path and out of rotation, so it gets its ID and history
+     back if its content reappears (for example, an edit is reverted).
+   - Otherwise the photo is inserted as new.
 5. **Duplicate content:** when several files hold the same bytes, the first in that order
    keeps the photo (so `IMG_0412.jpg` wins over `IMG_0412 copy.jpg`). The others are skipped
    and reported in `/status` with the error `DuplicateContent: same content as <path>`. If
    the kept file is removed, the next sync moves the photo to the remaining copy, with the
    same ID and history.
-6. A file that raises an `OSError` during metadata extraction, or that conflicts with
-   another stored photo (`PhotoConflictError`, for example two photos that swapped paths),
-   is skipped with a warning. The rest of the sync continues normally. Database failures
+6. A file that raises an `OSError` during metadata extraction, or whose write the database
+   rejects (`PhotoConflictError`, not expected in normal operation), is skipped with a
+   warning. The rest of the sync continues normally. Database failures
    that are not tied to one file (for example a locked or read-only database) still fail the
    sync.
 7. Files that were previously in the database but are no longer found on disk are marked
@@ -284,13 +291,13 @@ FrameFlow uses SQLite. The database file location is set by `FRAMEFLOW_DATABASE_
 The database is initialized automatically on startup — schema and migrations are applied before
 the first request is served. Manual setup is not required.
 
-**Current schema version:** 5
+**Current schema version:** 6
 
 **Tables:**
 
 | Table | Purpose |
 |---|---|
-| `photos` | One row per known photo file. `available=1` means the file was present in the last sync. |
+| `photos` | One row per known photo, identified by its content hash. `available=1` means the file was present in the last sync. `source_path` is empty (`NULL`) for a detached photo: one whose path now holds different content, kept for its display history (ADR-0012). |
 | `photo_history` | One row per display event, keyed by photo id and client name. |
 | `schema_version` | Single-row version tracker for migration management. |
 
@@ -299,6 +306,39 @@ the first request is served. Manual setup is not required.
 Back up the database file while FrameFlow is stopped, or use SQLite's online backup API
 (`sqlite3 frameflow.db ".backup backup.db"`). The database is the only stateful artifact —
 original photo files live in the library directory you control.
+
+### Migrations and rollback
+
+Migrations run automatically at startup and are forward-only. Before the first migration step
+runs, FrameFlow copies the database to `<database>.v<old version>.bak` next to it (for a v5
+database, `data/frameflow.db.v5.bak`) and logs
+`Backed up schema v5 database before migrating: <path>`. An existing backup file is never
+overwritten, and no backup is written when no migration runs. Delete the backup yourself once
+you no longer need to roll back.
+
+A rollback must restore the backup **and** the previous image together. Do not run only one
+of them:
+
+- The previous image does not undo a migration. Started against a v6 database, a v5 image
+  re-stamps it as schema v5 but keeps the rebuilt `photos` table. Detached photos (empty
+  `source_path`) then come back from the v5 code with the path `None`: their thumbnails fail
+  (`404 Photo file not found`), and sync treats `None` as a missing library path.
+- The backup alone, under the new image, is simply migrated again at the next start.
+
+To roll back after an upgrade:
+
+1. Stop FrameFlow (`docker compose down`, or stop the process).
+2. Replace the database with the backup, keeping the upgraded file in case you need it:
+
+   ```bash
+   mv data/frameflow.db data/frameflow.db.v6
+   cp data/frameflow.db.v5.bak data/frameflow.db
+   ```
+
+3. Start the previous image or release.
+
+Display events recorded after the upgrade are lost by the rollback; photos are rediscovered by
+the next sync.
 
 ---
 

@@ -19,7 +19,7 @@ def test_initialize_database_creates_schema(tmp_path: Path) -> None:
 
     try:
         assert database_path.exists()
-        assert get_schema_version(connection) == 5
+        assert get_schema_version(connection) == 6
 
         foreign_keys_enabled = connection.execute("PRAGMA foreign_keys").fetchone()
         assert foreign_keys_enabled == (1,)
@@ -75,7 +75,7 @@ def test_migrate_adds_available_column_to_v4_database(tmp_path: Path) -> None:
 
     columns_after = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
     assert "available" in columns_after
-    assert get_schema_version(connection) == 5
+    assert get_schema_version(connection) == 6
     connection.close()
 
 
@@ -85,7 +85,7 @@ def test_migrate_skips_fresh_database(tmp_path: Path) -> None:
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
         assert "available" in columns
-        assert get_schema_version(connection) == 5
+        assert get_schema_version(connection) == 6
     finally:
         connection.close()
 
@@ -131,7 +131,7 @@ def test_get_database_connection_initializes_schema_on_fresh_db(
     get_database_connection.cache_clear()
     try:
         conn = get_database_connection()
-        assert get_schema_version(conn) == 5
+        assert get_schema_version(conn) == 6
         result = conn.execute("SELECT COUNT(*) FROM photos").fetchone()
         assert result == (0,)
     finally:

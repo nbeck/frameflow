@@ -41,6 +41,13 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ### Changed
 
+- Database schema v6 (ADR-0012): `photos.source_path` can be empty for a photo whose path now
+  holds different content; it keeps its ID and display history. The migration runs at
+  startup, rebuilds the `photos` table without changing any photo ID or display event, and
+  first backs up the database to `<database>.v5.bak` (never overwritten). Migrations are
+  forward-only; rollback means restoring that backup (`docs/operations.md`).
+- Schema migrations run one step at a time and stamp each step's own version, so a v4
+  database migrates through v5 to v6.
 - `/photos/{photo_id}/thumbnail` sends `Cache-Control: private, max-age=86400, immutable`
   (was `public`), so shared caches do not store a token-protected response.
 - `/photos/next` is marked deprecated in OpenAPI. It still works, with the admin token.
@@ -80,6 +87,14 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 - A file that conflicts with another stored photo is skipped and reported as
   `PhotoConflictError` instead of ending the sync. Database failures not tied to one file
   still fail the sync.
+- Editing a displayed photo in place no longer makes sync skip it as `PhotoConflictError`
+  on every run (#116). The edited file is stored as a new photo, so the display endpoint
+  serves a fresh display JPEG instead of the old image, and the photo is shown next. A
+  deleted photo's file name reused by a different photo now syncs and enters rotation with a
+  clean history.
+- Two photos that swap file names, a cycle of renames, and a photo moving onto the path of an
+  older, unavailable photo now sync without `PhotoConflictError`, keeping each photo's ID and
+  display history (#117).
 
 ### Known limitations
 

@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from frameflow.domain import Photo
+from frameflow.domain import DisplayEvent, Photo
+from frameflow.history import RotationHistoryRepository
 from frameflow.storage import PhotoConflictError, PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.unit
@@ -227,17 +228,103 @@ def test_upsert_conflict_raises_photo_conflict_error_and_keeps_connection_usable
     try:
         repository = PhotoRepository(database)
         repository.upsert(_photo("hash-a", "/photos/a.jpg"))
-        repository.upsert(_photo("hash-b", "/photos/b.jpg"))
+        # A path is always freed before the write (ADR-0012), so force a constraint failure.
+        database.execute("""
+            CREATE TRIGGER reject_b BEFORE INSERT ON photos
+            WHEN NEW.source_path = '/photos/b.jpg'
+            BEGIN SELECT RAISE(ABORT, 'rejected'); END
+            """)
 
-        # hash-a moving to b.jpg collides with the photo already stored there.
         with pytest.raises(PhotoConflictError) as excinfo:
-            repository.upsert(_photo("hash-a", "/photos/b.jpg"))
+            repository.upsert(_photo("hash-b", "/photos/b.jpg"))
 
         assert excinfo.value.source_path == Path("/photos/b.jpg")
         assert isinstance(excinfo.value.__cause__, sqlite3.IntegrityError)
-        assert repository.list_paths() == {Path("/photos/a.jpg"), Path("/photos/b.jpg")}
+        assert repository.list_paths() == {Path("/photos/a.jpg")}
 
         repository.upsert(_photo("hash-c", "/photos/c.jpg"))
-        assert repository.count() == 3
+        assert repository.count() == 2
+    finally:
+        database.close()
+
+
+def _display(database: sqlite3.Connection, photo_id: str) -> None:
+    RotationHistoryRepository(database).record(
+        DisplayEvent(photo_id=photo_id, client_id="kitchen", displayed_at=datetime.now(UTC))
+    )
+
+
+def _rows(database: sqlite3.Connection) -> list[tuple[str | None, str, int]]:
+    return database.execute(
+        "SELECT source_path, content_hash, available FROM photos ORDER BY content_hash"
+    ).fetchall()
+
+
+def test_new_content_at_displayed_path_detaches_old_photo(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("old", "/photos/a.jpg"))
+        _display(database, "old")
+
+        repository.upsert(_photo("new", "/photos/a.jpg"))
+
+        assert _rows(database) == [("/photos/a.jpg", "new", 1), (None, "old", 0)]
+        assert [p.id for p in repository.list_all()] == ["new"]
+        assert database.execute("SELECT photo_id FROM photo_history").fetchall() == [("old",)]
+    finally:
+        database.close()
+
+
+def test_new_content_at_undisplayed_path_deletes_old_photo(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("old", "/photos/a.jpg"))
+        repository.mark_unavailable({Path("/photos/a.jpg")})
+
+        repository.upsert(_photo("new", "/photos/a.jpg"))
+
+        assert _rows(database) == [("/photos/a.jpg", "new", 1)]
+    finally:
+        database.close()
+
+
+def test_detached_photo_is_reattached_when_its_content_returns(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("old", "/photos/a.jpg"))
+        (row_id,) = database.execute("SELECT id FROM photos").fetchone()
+        _display(database, "old")
+        repository.upsert(_photo("new", "/photos/a.jpg"))
+
+        repository.upsert(_photo("old", "/photos/a.jpg"))  # the edit is reverted
+
+        # "new" was never displayed, so it is deleted; "old" is back on its own row.
+        assert _rows(database) == [("/photos/a.jpg", "old", 1)]
+        assert database.execute("SELECT id FROM photos WHERE content_hash = 'old'").fetchone() == (
+            row_id,
+        )
+        assert database.execute("SELECT photo_id FROM photo_history").fetchall() == [("old",)]
+    finally:
+        database.close()
+
+
+def test_detached_photos_are_hidden_from_path_and_id_lookups(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_photo("old", "/photos/a.jpg"))
+        _display(database, "old")
+        repository.upsert(_photo("new", "/photos/a.jpg"))
+
+        assert repository.list_paths() == {Path("/photos/a.jpg")}
+        assert repository.get_by_id("old") is None
+        assert repository.get_by_id("new") is not None
+
+        assert repository.delete_missing(set()) == 1
+        assert _rows(database) == [(None, "old", 0)]
+        assert database.execute("SELECT photo_id FROM photo_history").fetchall() == [("old",)]
     finally:
         database.close()

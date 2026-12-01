@@ -209,3 +209,28 @@ def test_photos_next_skips_missing_file_and_serves_original(pipeline: Pipeline) 
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert not pipeline.generated.exists()
+
+
+def test_edited_photo_is_served_with_new_id_and_new_pixels(pipeline: Pipeline) -> None:
+    # #116: editing a displayed photo in place must not serve the old display JPEG.
+    path = pipeline.library / "a.jpg"
+    Image.new("RGB", (400, 300), (250, 0, 0)).save(path)
+    pipeline.client.post("/sync")
+    before = pipeline.client.get("/displays/kitchen/photo")
+
+    Image.new("RGB", (300, 400), (0, 0, 250)).save(path)
+    assert pipeline.client.post("/sync").json()["photos_processed"] == 1
+    after = pipeline.client.get("/displays/kitchen/photo")
+
+    assert before.status_code == after.status_code == 200
+    new_id = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert before.headers["x-photo-id"] != new_id
+    assert after.headers["x-photo-id"] == new_id
+    with Image.open(io.BytesIO(after.content)) as image:
+        assert image.size == (300, 400)
+        pixel = image.convert("RGB").getpixel((150, 200))
+        assert isinstance(pixel, tuple)
+        assert pixel[2] > 200 and pixel[0] < 50
+    status = pipeline.client.get("/status").json()
+    assert status["last_sync_photos_skipped"] == 0
+    assert status["photo_count"] == 1

@@ -400,7 +400,25 @@ def test_sync_marks_old_photo_unavailable_when_file_is_overwritten_with_a_duplic
         database.close()
 
 
-def test_sync_skips_conflicting_files_and_completes(tmp_path: Path) -> None:
+def _display_all(database: sqlite3.Connection, repository: PhotoRepository) -> dict[str, str]:
+    """Record a display event for every available photo; return {file name: photo ID}."""
+
+    history = RotationHistoryRepository(database)
+    photos = {p.source_path.name: p.id for p in repository.list_all()}
+    for photo_id in photos.values():
+        history.record(
+            DisplayEvent(photo_id=photo_id, client_id="kitchen", displayed_at=datetime.now(UTC))
+        )
+    return photos
+
+
+def _history_ids(database: sqlite3.Connection) -> list[str]:
+    history = RotationHistoryRepository(database)
+    return sorted(event.photo_id for event in history.recent_for_client("kitchen"))
+
+
+def test_sync_swaps_paths_of_two_photos(tmp_path: Path) -> None:
+    # #117: each photo moves onto the path the other one holds.
     a_path = _jpeg(tmp_path / "a.jpg", (200, 0, 0))
     c_path = _jpeg(tmp_path / "c.jpg", (0, 0, 200))
     other_path = _jpeg(tmp_path / "other.jpg", (0, 200, 0))
@@ -410,9 +428,8 @@ def test_sync_skips_conflicting_files_and_completes(tmp_path: Path) -> None:
         repository = PhotoRepository(database)
         synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
+        before = _display_all(database, repository)
 
-        # Swap the two files' contents: each photo now moves onto a path the other holds.
-        # Pins current behavior until #117.
         swap = tmp_path / "swap.tmp"
         a_path.rename(swap)
         c_path.rename(a_path)
@@ -421,16 +438,123 @@ def test_sync_skips_conflicting_files_and_completes(tmp_path: Path) -> None:
             [_make_candidate(a_path), _make_candidate(c_path), _make_candidate(other_path)]
         )
 
+        assert result.processed == 3
+        assert result.skipped_files == []
+        after = {p.source_path.name: p.id for p in repository.list_all()}
+        assert after["a.jpg"] == before["c.jpg"]
+        assert after["c.jpg"] == before["a.jpg"]
+        assert _history_ids(database) == sorted(before.values())
+    finally:
+        database.close()
+
+
+def test_sync_resolves_three_way_rename_cycle(tmp_path: Path) -> None:
+    # #117: a -> b, b -> c, c -> a in one sync.
+    a_path = _jpeg(tmp_path / "a.jpg", (200, 0, 0))
+    b_path = _jpeg(tmp_path / "b.jpg", (0, 200, 0))
+    c_path = _jpeg(tmp_path / "c.jpg", (0, 0, 200))
+
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer.sync([_make_candidate(p) for p in (a_path, b_path, c_path)])
+        before = _display_all(database, repository)
+
+        parked = tmp_path / "parked.tmp"
+        c_path.rename(parked)
+        b_path.rename(c_path)
+        a_path.rename(b_path)
+        parked.rename(a_path)
+        result = synchronizer.sync([_make_candidate(p) for p in (a_path, b_path, c_path)])
+
+        assert result.processed == 3
+        assert result.skipped_files == []
+        after = {p.source_path.name: p.id for p in repository.list_all()}
+        assert after == {
+            "b.jpg": before["a.jpg"],
+            "c.jpg": before["b.jpg"],
+            "a.jpg": before["c.jpg"],
+        }
+        assert _history_ids(database) == sorted(before.values())
+        assert repository.count() == 3
+    finally:
+        database.close()
+
+
+def test_sync_edit_in_place_of_displayed_photo_makes_a_new_photo(tmp_path: Path) -> None:
+    # #116: the edited file is a new photo; the old one keeps its history, detached.
+    a_path = _jpeg(tmp_path / "a.jpg", (200, 0, 0))
+
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer.sync([_make_candidate(a_path)])
+        old_id = _display_all(database, repository)["a.jpg"]
+
+        _jpeg(a_path, (0, 0, 200))
+        result = synchronizer.sync([_make_candidate(a_path)])
+
         assert result.processed == 1
-        assert [(s.source_path, s.error) for s in result.skipped_files] == [
-            (a_path, "PhotoConflictError"),
-            (c_path, "PhotoConflictError"),
-        ]
-        assert sorted(p.source_path.name for p in repository.list_all()) == [
-            "a.jpg",
-            "c.jpg",
-            "other.jpg",
-        ]
+        assert result.skipped_files == []
+        (photo,) = repository.list_all()
+        assert photo.source_path == a_path
+        assert photo.id != old_id
+        assert photo.id == MetadataExtractor().extract(_make_candidate(a_path)).id
+        assert _history_ids(database) == [old_id]
+        assert repository.get_by_id(old_id) is None
+    finally:
+        database.close()
+
+
+def test_sync_reverting_an_edit_restores_the_original_photo_and_history(tmp_path: Path) -> None:
+    a_path = _jpeg(tmp_path / "a.jpg", (200, 0, 0))
+    original_bytes = a_path.read_bytes()
+
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer.sync([_make_candidate(a_path)])
+        old_id = _display_all(database, repository)["a.jpg"]
+        _jpeg(a_path, (0, 0, 200))
+        synchronizer.sync([_make_candidate(a_path)])
+
+        a_path.write_bytes(original_bytes)
+        result = synchronizer.sync([_make_candidate(a_path)])
+
+        assert result.skipped_files == []
+        assert [(p.id, p.source_path) for p in repository.list_all()] == [(old_id, a_path)]
+        assert _history_ids(database) == [old_id]
+        assert repository.count() == 1  # the never-displayed edit was deleted
+    finally:
+        database.close()
+
+
+def test_sync_reused_name_after_delete_is_a_new_photo(tmp_path: Path) -> None:
+    # #116: a deleted, displayed photo's name is reused by a different photo.
+    path = _jpeg(tmp_path / "IMG_0001.jpg", (200, 0, 0))
+
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = PhotoRepository(database)
+        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer.sync([_make_candidate(path)])
+        old_id = _display_all(database, repository)["IMG_0001.jpg"]
+        path.unlink()
+        synchronizer.sync([])
+        assert repository.list_all() == []
+
+        _jpeg(path, (0, 200, 0))
+        result = synchronizer.sync([_make_candidate(path)])
+        again = synchronizer.sync([_make_candidate(path)])
+
+        assert result.skipped_files == again.skipped_files == []
+        (photo,) = repository.list_all()
+        assert photo.source_path == path
+        assert photo.id != old_id
+        assert _history_ids(database) == [old_id]  # the new photo starts with none
     finally:
         database.close()
 
@@ -461,10 +585,9 @@ def test_duplicate_sort_key_prefers_shortest_path_then_lexicographic() -> None:
     ]
 
 
-def test_sync_cannot_move_photo_onto_path_held_by_stale_unavailable_row(tmp_path: Path) -> None:
-    # Pins current behavior until #117: c.jpg is overwritten with a.jpg's content,
-    # then a.jpg is deleted. The photo cannot move to c.jpg, because c.jpg's old,
-    # unavailable row still holds that path, so it drops out of rotation.
+def test_sync_moves_photo_onto_path_held_by_stale_unavailable_row(tmp_path: Path) -> None:
+    # #117: c.jpg is overwritten with a.jpg's content, then a.jpg is deleted. The photo
+    # moves to c.jpg, replacing c.jpg's old, unavailable row.
     a_path = _jpeg(tmp_path / "a.jpg", (200, 0, 0))
     c_path = _jpeg(tmp_path / "c.jpg", (0, 0, 200))
 
@@ -473,17 +596,17 @@ def test_sync_cannot_move_photo_onto_path_held_by_stale_unavailable_row(tmp_path
         repository = PhotoRepository(database)
         synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
+        before = _display_all(database, repository)
         copyfile(a_path, c_path)
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
 
         a_path.unlink()
         result = synchronizer.sync([_make_candidate(c_path)])
 
-        assert result.processed == 0
-        assert [(s.source_path, s.error) for s in result.skipped_files] == [
-            (c_path, "PhotoConflictError")
-        ]
-        assert repository.list_all() == []
-        assert repository.list_paths() == {a_path, c_path}
+        assert result.processed == 1
+        assert result.skipped_files == []
+        assert [(p.id, p.source_path) for p in repository.list_all()] == [(before["a.jpg"], c_path)]
+        assert repository.list_paths() == {c_path}
+        assert _history_ids(database) == sorted(before.values())
     finally:
         database.close()
