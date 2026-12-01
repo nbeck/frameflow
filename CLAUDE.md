@@ -110,7 +110,7 @@ All settings use the `FRAMEFLOW_` env prefix and load from `.env`. Copy `.env.ex
 
 ### Database
 
-SQLite is the current database. The schema is defined as raw SQL in `storage/schema.py` (`SCHEMA_SQL` + `SCHEMA_VERSION`). Alembic is present for future PostgreSQL migration readiness — avoid PostgreSQL-specific SQL until that transition is explicit. Every schema change requires bumping `SCHEMA_VERSION` and adding an Alembic migration.
+SQLite is the current database. The schema is defined as raw SQL in `storage/schema.py` (`SCHEMA_SQL` + `SCHEMA_VERSION`). Alembic is present for future PostgreSQL migration readiness — avoid PostgreSQL-specific SQL until that transition is explicit. Every schema change requires bumping `SCHEMA_VERSION` and adding a step to `_STEPS` in `storage/migrations.py`, with a test that a fresh database matches a migrated one. Alembic revisions start once the baseline from #107 exists.
 
 ### Originals are immutable
 
@@ -138,9 +138,11 @@ Architectural decisions are recorded in `adr/`. Write an ADR before implementing
 
 Treat these as settled unless explicitly told otherwise:
 
-- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id == content_hash`.
+- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id == content_hash` for the photo's whole life (ADR-0012).
+- A stored row's `content_hash` is never rewritten. New content at a stored path is a new photo; the old row is detached (`source_path = NULL`, `available = 0`) if it has display history, and deleted otherwise (ADR-0012).
 - SQLite `photos.id` is an internal surrogate key only.
-- `source_path` is the synchronization/upsert key.
+- `source_path` is a nullable, unique attribute: where a photo currently lives. Sync first frees the path from any row holding different content, then moves the row that holds this content onto the path, else inserts (ADR-0012). Repository reads (`list_all`, `list_paths`, `get_by_id`, `delete_missing`) ignore detached rows; `Photo.source_path` stays non-optional.
+- Schema migrations are chained steps in `storage/migrations.py` (`_STEPS`), each stamping its own version. Before the first step runs, the database is backed up to `<db>.v<old version>.bak` (never overwritten). Migrations are forward-only; rollback = restore that backup and the previous image together.
 - API routes remain thin.
 - `PhotoService` owns orchestration.
 - Repository classes own persistence.
