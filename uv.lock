@@ -491,7 +491,6 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
-    { name = "httpx" },
     { name = "pillow" },
     { name = "pillow-heif" },
     { name = "pydantic" },
@@ -504,6 +503,7 @@ dependencies = [
 [package.optional-dependencies]
 dev = [
     { name = "black" },
+    { name = "httpx" },
     { name = "httpx2" },
     { name = "mkdocs-material" },
     { name = "mypy" },
@@ -520,7 +520,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=26.10.1" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "httpx", specifier = ">=0.27" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.17.0" },
     { name = "mkdocs-material", marker = "extra == 'dev'", specifier = ">=9.8.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
