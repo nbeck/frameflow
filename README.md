@@ -6,7 +6,7 @@ It is designed for people who manage always-on photo displays, including remote 
 
 ## Project status
 
-FrameFlow is approaching its first public release (v1.0.0). The core delivery pipeline — local library sync, SQLite persistence, rotation engine, and DAKboard-compatible REST endpoints — is implemented and tested.
+FrameFlow v1.1.0 is released and v1.2.0 is in progress. The core delivery pipeline — local library sync, SQLite persistence, rotation engine, and DAKboard-compatible REST endpoints — is implemented and tested.
 
 ## Product principles
 
