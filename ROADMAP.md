@@ -19,6 +19,8 @@ Scope:
 
 ## Milestone 1: Core Domain and Storage
 
+Status: done. Shipped in v1.0.0.
+
 Scope:
 
 - core domain model
@@ -30,6 +32,8 @@ Scope:
 
 ## Milestone 2: Provider Reconciliation
 
+Status: done. Shipped in v1.0.0.
+
 Scope:
 
 - provider contract
@@ -39,6 +43,8 @@ Scope:
 - add, update, missing upstream, and recovery flows
 
 ## Milestone 3: Rotation Engine
+
+Status: done. Shipped in v1.0.0 (least-recently-displayed rotation; the explanation, scoring and display configuration items in the scope below were not delivered).
 
 Scope:
 
@@ -51,6 +57,8 @@ Scope:
 
 ## Milestone 4: DAKboard Delivery
 
+Status: done. The display endpoint and setup guide shipped in v1.1.0; display tokens are in v1.2.0 (unreleased).
+
 Scope:
 
 - DAKboard-compatible image endpoint
@@ -59,6 +67,8 @@ Scope:
 - setup guide
 
 ## Milestone 5: Operations and Hardening
+
+Status: shipped in v1.0.0. Gaps not delivered moved to backlog: tested restore (#130), repair jobs (#131), richer diagnostics (#132).
 
 Scope:
 
@@ -72,8 +82,6 @@ Scope:
 
 Status: shipped (v1.1.0, 2026-06-30).
 
-> Uncertain: the repository has no earlier record of a "Milestone 6". It is described here from the v1.1.0 changelog and git history.
-
 Scope:
 
 - display endpoint (`GET /displays/{display_id}/photo`) with per-display rotation history
@@ -84,7 +92,7 @@ Scope:
 
 ## Milestone 7: Safe Display Outside the Home (v1.2.0)
 
-Status: in progress (GitHub milestone v1.2.0). #110 (lockfile refresh) and #107 (this reconciliation) are still open.
+Status: in progress (GitHub milestone v1.2.0). Remaining: #110 (verify the next Dependabot uv PR is lockfile-only).
 
 Scope:
 
@@ -102,7 +110,7 @@ Out of scope: cloud or shared-album providers (Milestone 8), explainable rotatio
 
 Status: not started.
 
-> Uncertain: this milestone is named only in the v1.2.0 GitHub milestone description. Its scope below is a placeholder, not a plan.
+> Uncertain: named in #107; scope below is a placeholder, not a plan.
 
 Scope:
 
