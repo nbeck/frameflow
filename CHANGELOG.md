@@ -2,7 +2,7 @@
 
 All notable changes to FrameFlow will be documented in this file.
 
-The format is based on Keep a Changelog, and this project intends to follow Semantic Versioning after the first public release.
+The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning starting with its next major version. Releases in the 1.x series may include breaking changes; each one is listed under **Breaking**, with steps under **Upgrade notes**.
 
 ## [Unreleased]
 
@@ -24,7 +24,6 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 - `GET /displays/{display_id}/photo.jpg`, the same image as `/photo`, for DAKboard's
   `.jpg` URL requirement.
 - Token values are redacted (`token=REDACTED`) from uvicorn's access log.
-
 - The display endpoint (`GET /displays/{display_id}/photo`) serves a display JPEG for every
   source format (JPEG, PNG, WebP, HEIC/HEIF): longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE`
   (default 1920) with EXIF orientation applied. JPEGs are cached under
@@ -72,6 +71,7 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
   (healthy, non-root user, image size).
 - Dependabot updates Python dependencies through the `uv` ecosystem, so its PRs update
   `uv.lock`.
+- Dependabot also opens PRs for pre-commit hook revisions (`pre-commit` ecosystem). The pre-commit ruff and black hooks match the versions in `uv.lock`, and the ruff hook id is now `ruff-check`.
 - GitHub Actions: `actions/checkout` v7, `actions/setup-python` v7,
   `docker/setup-buildx-action` v4, `docker/build-push-action` v7 (Node 24 runtimes).
 - Operations: `docs/operations/deployment.md` names the Docker image as the supported
