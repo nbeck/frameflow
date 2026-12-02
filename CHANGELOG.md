@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-02
+
 ### Breaking
 
 - Authentication is required by default (ADR-0011). FrameFlow does not start without
@@ -74,6 +76,8 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
   `docker/setup-buildx-action` v4, `docker/build-push-action` v7 (Node 24 runtimes).
 - Operations: `docs/operations/deployment.md` names the Docker image as the supported
   runtime.
+- Documentation: `ROADMAP.md`, `README.md` and `CLAUDE.md` reconciled with the repository (#107),
+  `CLAUDE.md` aligned with ADR-0012 and chained migrations, and `AGENTS.md` added for Codex.
 
 ### Fixed
 
@@ -96,13 +100,19 @@ The format is based on Keep a Changelog, and this project intends to follow Sema
   older, unavailable photo now sync without `PhotoConflictError`, keeping each photo's ID and
   display history (#117).
 
-### Known limitations
+### Upgrade notes
 
-- Display endpoints (`/displays/{display_id}/photo` and `/photos/next`) still serve HEIC
-  originals as they are, which display clients may not render, until #104 adds display JPEGs.
-  Do not point a physical display at a HEIC library before #104 ships.
-- Sync reads only the image header. A HEIC file whose image data is cut off still syncs and
-  fails only when decoded; #104 handles decode failures.
+- **Tokens are required.** FrameFlow fails closed: it does not start without
+  `FRAMEFLOW_ADMIN_TOKEN` (admin routes) and, for each display, a `display_id=token` pair in
+  `FRAMEFLOW_DISPLAY_TOKENS`. Set `FRAMEFLOW_AUTH_DISABLED=true` only to opt out on a trusted
+  network.
+- **Display URLs must carry `?token=`.** Update each display client (for example DAKboard) to
+  `/displays/<display_id>/photo.jpg?token=<display token>`. Without it the response is `401`.
+- **The first start migrates the database from v5 to v6** and writes `<db>.v5.bak` (for example
+  `data/frameflow.db.v5.bak`) first. Rollback means restoring that backup and the previous image
+  together; see [Migrations and rollback](docs/operations.md#migrations-and-rollback).
+- **`httpx` is no longer a runtime dependency.** It was unused at runtime; the test client
+  needs `httpx2`, which is now a dev dependency only.
 
 ## [1.1.0] - 2026-06-30
 

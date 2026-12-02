@@ -57,7 +57,7 @@ Scope:
 
 ## Milestone 4: DAKboard Delivery
 
-Status: done. The display endpoint and setup guide shipped in v1.1.0; display tokens are in v1.2.0 (unreleased).
+Status: done. The display endpoint and setup guide shipped in v1.1.0; display tokens shipped in v1.2.0.
 
 Scope:
 
@@ -92,7 +92,7 @@ Scope:
 
 ## Milestone 7: Safe Display Outside the Home (v1.2.0)
 
-Status: in progress (GitHub milestone v1.2.0). Remaining: #110 (verify the next Dependabot uv PR is lockfile-only).
+Status: shipped (v1.2.0, 2026-12-02).
 
 Scope:
 

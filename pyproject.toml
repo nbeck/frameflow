@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "frameflow"
-version = "1.1.0"
+version = "1.2.0"
 description = "Self-hosted photo delivery platform optimized for digital displays."
 readme = "README.md"
 requires-python = ">=3.12"
