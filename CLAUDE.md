@@ -110,7 +110,7 @@ All settings use the `FRAMEFLOW_` env prefix and load from `.env`. Copy `.env.ex
 
 ### Database
 
-SQLite is the current database. The schema is defined as raw SQL in `storage/schema.py` (`SCHEMA_SQL` + `SCHEMA_VERSION`). Alembic is present for future PostgreSQL migration readiness — avoid PostgreSQL-specific SQL until that transition is explicit. Every schema change requires bumping `SCHEMA_VERSION` and adding a step to `_STEPS` in `storage/migrations.py`, with a test that a fresh database matches a migrated one. Alembic revisions start once the baseline from #107 exists.
+SQLite is the current database. The schema is defined as raw SQL in `storage/schema.py` (`SCHEMA_SQL` + `SCHEMA_VERSION`). Alembic is present for future PostgreSQL migration readiness — avoid PostgreSQL-specific SQL until that transition is explicit. Every schema change requires bumping `SCHEMA_VERSION` and adding a step to `_STEPS` in `storage/migrations.py`, with a test that a fresh database matches a migrated one. Alembic revisions start once the baseline from #129 exists.
 
 ### Originals are immutable
 
