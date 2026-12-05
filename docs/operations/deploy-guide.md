@@ -74,6 +74,16 @@ itself after a restart.
       over SSH with Remote Login on, which Apple supports on Apple silicon with macOS 26 or
       later: [Intro to FileVault](https://support.apple.com/guide/deployment/intro-to-filevault-dep82064ec40/web)).
 
+   With FileVault on, the display stays down after **every** restart (a power loss or a
+   macOS update) until someone unlocks the Mac and logs in.
+
+   > **Unverified:** it has not been verified whether an SSH FileVault unlock leaves a
+   > logged-in GUI session. Apple's FileVault pages do not say what state the Mac is in
+   > after the unlock. If it stops at the login window, OrbStack and the
+   > `app.frameflow.tunnel` launch agent do not start until someone logs in at the Mac (or
+   > through Screen Sharing). Test it once: restart, unlock over SSH, and check whether
+   > `https://frame.<your-domain>/health` answers before anyone logs in.
+
 The same power settings from Terminal (`man pmset`):
 
 ```bash
@@ -235,8 +245,9 @@ volumes:
 - **Port:** published on `127.0.0.1` only. `cloudflared` on the same Mac reaches it; the LAN
   does not.
 - **Healthcheck:** no `healthcheck:` key, so the image's own `HEALTHCHECK` (`GET /health`
-  every 30 seconds) applies. A Compose `healthcheck` would override it
-  ([Compose file reference](https://docs.docker.com/reference/compose-file/services/#healthcheck)).
+  every 30 seconds) applies. A Compose `healthcheck` would override it: "Your Compose file can
+  override the values set in the Dockerfile"
+  ([Compose file reference: healthcheck](https://docs.docker.com/reference/compose-file/workload-spec/#healthcheck)).
 
 **How OrbStack shares `/Users` paths:** bind mounts of Mac paths "work seamlessly as they
 would on Linux": use the normal `/Users/<you>/...` path
