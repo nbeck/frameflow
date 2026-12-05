@@ -37,6 +37,7 @@ nav:
   - Operations:
       - Runbook: operations.md
       - Deployment: operations/deployment.md
+      - Deployment Guide: operations/deploy-guide.md
       - Backup and Restore: operations/backup-restore.md
       - Observability: operations/observability.md
       - Security: operations/security.md

@@ -1,0 +1,37 @@
+# FrameFlow production Compose file. See docs/operations/deploy-guide.md.
+#
+# Copy this file to ~/frameflow/compose.yml, next to frameflow.env, then run
+# `docker compose up -d` from ~/frameflow.
+#
+# Not the repository's docker-compose.yml: that one is for development only and turns
+# authentication off (FRAMEFLOW_AUTH_DISABLED=true).
+name: frameflow
+
+services:
+  frameflow:
+    # Built locally from the release tag: docker build -t frameflow:1.2.0 .
+    # No image is published to a registry (see docs/operations/deployment.md).
+    image: frameflow:1.2.0
+    container_name: frameflow
+    restart: unless-stopped
+    # FRAMEFLOW_ADMIN_TOKEN, FRAMEFLOW_DISPLAY_TOKENS, FRAMEFLOW_PHOTO_LIBRARY=/photos,
+    # FRAMEFLOW_SYNC_ENABLED, FRAMEFLOW_SYNC_INTERVAL_SECONDS, FRAMEFLOW_LOG_LEVEL.
+    # The path is relative to this file.
+    env_file:
+      - frameflow.env
+    ports:
+      # Loopback only: cloudflared on the same host reaches it; the LAN does not.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # The photo folder, read-only: originals are never modified (ADR-0004).
+      # Change the left side to your photo folder. Compose expands ${HOME}.
+      - ${HOME}/frameflow/photos:/photos:ro
+      # Database and generated display JPEGs (/app/data/frameflow.db, /app/data/generated).
+      - frameflow-data:/app/data
+    # No healthcheck key: the image's own HEALTHCHECK (GET /health every 30s) applies.
+
+volumes:
+  frameflow-data:
+    # A fixed name, so the backup and restore commands in the guide do not depend on the
+    # Compose project name.
+    name: frameflow-data

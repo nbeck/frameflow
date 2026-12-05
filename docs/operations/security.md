@@ -115,7 +115,7 @@ account someone else can see, or a log you do not control (below).
 | A custom uvicorn `--log-config`, gunicorn, or another ASGI server | **Not covered.** The redaction is attached to `uvicorn.access` only. |
 | Cloudflare (Security Events, analytics, Logpush) | **Not controllable.** Cloudflare records full request URLs, including display tokens. The admin token is header-only, and Cloudflare does not log `Authorization` by default. |
 | nginx or Caddy access logs | **Not controllable.** The default formats include the query string. Use a log format without it, or turn access logging off for `/displays/`. |
-| DAKboard | **Not controllable.** The token URL is stored in the DAKboard screen configuration and is visible to anyone with that DAKboard account. DAKboard does not document whether its servers or the device fetch the image. |
+| DAKboard | **Not controllable.** The token URL is stored in the DAKboard screen configuration and is visible to anyone with that DAKboard account. DAKboard does not document who fetches the image, but check H2 (verified 2026-11-29) showed that the display device fetches it from its home network, not DAKboard's servers ([manual validation checklist](display-setup.md#manual-validation-checklist)). |
 
 Display tokens give read-only access to one display's rotation, so a leaked display token
 exposes one display's photos until it is rotated.
