@@ -90,7 +90,10 @@ uv run pytest
 
 ## Docker
 
-Build verification:
+To deploy FrameFlow for a real display (Docker, Cloudflare Tunnel, DAKboard), follow the
+[Deployment Guide](docs/operations/deploy-guide.md).
+
+Build verification (development only: the root `docker-compose.yml` turns authentication off):
 
 ```bash
 docker compose up --build
