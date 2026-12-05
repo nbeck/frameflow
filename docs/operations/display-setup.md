@@ -105,7 +105,9 @@ forms in order and keep the first one that DAKboard accepts and renders:
 2. `https://<frameflow-host>/displays/<display_id>/photo.jpg?token=<token>&f=.jpg`
    (FrameFlow ignores `f`; it only makes the whole URL end in `.jpg`)
 
-If neither works, record it on issue #105. A path-token form needs an ADR-0011 amendment first.
+Form 1 was verified on DAKboard hardware on 2026-11-29 (see the
+[checklist](#manual-validation-checklist)). If neither form works for you, a path-token form
+needs an ADR-0011 amendment first.
 
 DAKboard fetches the URL on each refresh cycle and displays the returned image.
 
@@ -222,9 +224,9 @@ The display shows the same photo on every refresh.
 
 The following steps require physical hardware and cannot be verified programmatically.
 
-- [ ] H1: DAKboard Photo block accepts and renders the token URL. Record which form worked (1: `photo.jpg?token=<t>`, 2: `photo.jpg?token=<t>&f=.jpg`)
-- [ ] H2: In Cloudflare (Security → Events or Analytics), record whether display requests come from the display's home IP (device fetch) or a cloud provider ASN (DAKboard server fetch)
-- [ ] H3: Record whether DAKboard sends `HEAD` before `GET` (FrameFlow access log shows `"HEAD /displays/... 405"`). If it does, ADR-0011 needs an amendment
+- [x] H1: DAKboard Photo block accepts and renders the token URL. Verified 2026-11-29: form 1 (`photo.jpg?token=<t>`) works
+- [x] H2: Display requests come from the display's home IP (device fetch), not a cloud provider ASN (DAKboard server fetch). Verified 2026-11-29
+- [x] H3: DAKboard does not send `HEAD` before `GET` (no `"HEAD /displays/... 405"` in the FrameFlow access log). Verified 2026-11-29
 - [ ] A wrong token in the DAKboard URL shows a broken image, and FrameFlow logs `auth_failed`
 - [ ] Image changes after the configured refresh interval elapses
 - [ ] After N refresh cycles, photos rotate through the library without repetition before cycling back
