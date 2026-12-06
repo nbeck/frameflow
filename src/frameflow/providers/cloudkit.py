@@ -2,11 +2,10 @@
 
 ADR-0013 and ADR-0014. The request shapes follow the spike 2 client: resolve the link
 anonymously, list the album zone with `changes/zone` and a sync token, and look up masters
-with `records/lookup`. Originals are never stored. The link token, the anonymous token,
-signed URLs and response bodies never reach a log line, an exception message or a returned
-object.
-
-RM3a builds listing only. `fetch_rendition` arrives in RM3b.
+with `records/lookup`. A display rendition is fetched from its signed download URL, in
+memory, with no credentials. Originals are never stored. The link token, the anonymous
+token, signed URLs and response bodies never reach a log line, an exception message or a
+returned object.
 """
 
 from __future__ import annotations
@@ -33,6 +32,7 @@ from .protocols import (
     LinkRevoked,
     ProviderUnavailable,
     ReferenceProviderError,
+    RenditionGone,
     Throttled,
     TokenExpired,
 )
@@ -42,6 +42,10 @@ LOGGER_NAME = "frameflow.providers.cloudkit"
 CONTAINER_PATH = "/database/1/com.apple.photos.cloud/production"
 RESOLVE_HOST = "ckdatabasews.icloud.com"
 API_HOST_SUFFIX = ".icloud.com"
+DOWNLOAD_HOST_SUFFIX = ".icloud-content.com"  # spike 2: cvws-h2.icloud-content.com
+DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024  # largest observed original: 3.3 MB
+DOWNLOAD_PLACEHOLDER = "${f}"
+DOWNLOAD_FILE_NAME = "photo.jpg"
 
 REQUEST_TIMEOUT_SECONDS = 10.0
 JSON_MAX_BYTES = 32 * 1024 * 1024
@@ -258,13 +262,28 @@ class CloudKitProvider:
         link_token: str,
         *,
         transport: Transport | None = None,
+        download_transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """transport carries the API calls; download_transport the rendition GETs.
+
+        By default each is its own UrllibTransport, and the download one follows redirects
+        only to the CDN host. A given transport is used for downloads too unless
+        download_transport is also given (tests script both through one fake).
+        """
+
         if not link_token or not link_token.strip():
             raise ValueError("link token must not be empty")
         self.library_id = library_id
         self._link_token = link_token.strip()
         self._transport: Transport = transport if transport is not None else UrllibTransport()
+        self._download_transport: Transport
+        if download_transport is not None:
+            self._download_transport = download_transport
+        elif transport is not None:
+            self._download_transport = transport
+        else:
+            self._download_transport = UrllibTransport((DOWNLOAD_HOST_SUFFIX,))
         self._clock = clock
         self._logger = logging.getLogger(LOGGER_NAME)
         self._anon_token: str | None = None
@@ -342,9 +361,46 @@ class CloudKitProvider:
         return listing
 
     def fetch_rendition(self, provider_asset_id: str) -> bytes:
-        """Return one display rendition's bytes. Built in RM3b."""
+        """Return one display rendition's bytes, in memory (plan 2.4). Never written to disk.
 
-        raise NotImplementedError("fetch_rendition is built in RM3b")
+        Looks the master up for a fresh signed URL and downloads the rendition listing would
+        choose. A 410 gets one fresh lookup and one more download; a second 410, or a master
+        no longer in the album, raises RenditionGone.
+        """
+
+        if not provider_asset_id:
+            raise ValueError("provider asset id must not be empty")
+        started = self._clock()
+        self._counts = _Counts()
+        for attempt in (1, 2):
+            rendition, url = self._rendition_url(provider_asset_id)
+            response = self._download(url)
+            if response.status == 200:
+                body = response.body
+                if len(body) > DOWNLOAD_MAX_BYTES:
+                    raise self._error(ProviderUnavailable, "download", "over the size cap")
+                if not body:
+                    raise self._error(ProviderUnavailable, "download", "empty response")
+                self._log(
+                    logging.INFO,
+                    "cloudkit fetch library=%s rendition=%s bytes=%d requests=%d elapsed_ms=%d",
+                    self.library_id,
+                    rendition,
+                    len(body),
+                    self._counts.requests,
+                    round((self._clock() - started) * 1000),
+                )
+                return body
+            if response.status != 410:
+                self._raise_for_error("download", response, revoked_on_not_found=False)
+            if attempt == 2:
+                raise self._error(
+                    RenditionGone, "download", "rendition gone after a fresh lookup", status=410
+                )
+            self._log(
+                logging.INFO, "cloudkit download gone library=%s lookup again", self.library_id
+            )
+        raise AssertionError("unreachable")  # pragma: no cover
 
     # --- redaction ---
 
@@ -599,6 +655,75 @@ class CloudKitProvider:
                     found[name] = record
         return found
 
+    def _rendition_url(self, provider_asset_id: str) -> tuple[str, str]:
+        """Look up one master (C3); return its rendition name and fresh download URL."""
+
+        def body(zone: _Zone) -> JsonObject:
+            return {"records": [{"recordName": provider_asset_id}], "zoneID": zone.zone_id}
+
+        response, payload = self._authorized_post("records/lookup", "records/lookup", body)
+        if response.status != 200:
+            self._raise_for_error("records/lookup", response, revoked_on_not_found=False)
+        records = payload.get("records")
+        if not isinstance(records, list):
+            raise self._shape_error("records/lookup")
+        matches = [r for r in records if isinstance(r, dict)]
+        record = next((r for r in matches if r.get("recordName") == provider_asset_id), None)
+        if record is None and len(matches) == 1:
+            record = matches[0]
+        if record is None:
+            raise self._shape_error("records/lookup")
+        code = _error_code(record.get("serverErrorCode"))
+        if code == "NOT_FOUND" or record.get("deleted") is True:
+            raise self._error(RenditionGone, "records/lookup", "photo not in the album", code=code)
+        if code is not None:
+            self._raise_for_code("records/lookup", response, code, _retry_after(record, response))
+        if record.get("recordType") != "CPLMaster":
+            raise self._shape_error("records/lookup")
+        fields = _fields(record)
+        rendition = _rendition(fields)
+        if rendition is None:
+            raise self._error(RenditionGone, "records/lookup", "no display rendition")
+        asset = _value(fields, f"{rendition.name}Res")
+        url = _str(asset.get("downloadURL")) if isinstance(asset, dict) else None
+        if url is None or DOWNLOAD_PLACEHOLDER not in url:
+            raise self._shape_error("records/lookup")
+        return rendition.name, url.replace(DOWNLOAD_PLACEHOLDER, DOWNLOAD_FILE_NAME)
+
+    def _download(self, url: str) -> HttpResponse:
+        """GET a signed URL (C4) with no credentials, only from the CDN host."""
+
+        if not host_allowed(url, (DOWNLOAD_HOST_SUFFIX,)):
+            raise self._error(ProviderUnavailable, "download", "download host not allowed")
+        request = HttpRequest(
+            method="GET",
+            url=url,
+            headers={"user-agent": "frameflow"},
+            max_bytes=DOWNLOAD_MAX_BYTES,
+        )
+        self._counts.requests += 1
+        failure: str | None = None
+        response: HttpResponse | None = None
+        started = self._clock()
+        try:
+            response = self._download_transport(request)
+        except TransportError as exc:
+            failure = _download_failure(str(exc))
+        except TimeoutError:
+            failure = "timeout"
+        except OSError:
+            failure = "network error"
+        if response is None:
+            raise self._error(ProviderUnavailable, "download", failure or "network error")
+        self._log(
+            logging.DEBUG,
+            "cloudkit download library=%s status=%d elapsed_ms=%d",
+            self.library_id,
+            response.status,
+            round((self._clock() - started) * 1000),
+        )
+        return response
+
     # --- HTTP plumbing and error mapping ---
 
     def _send(self, call: str, url: str, body: JsonObject) -> HttpResponse:
@@ -616,6 +741,8 @@ class CloudKitProvider:
             response = self._transport(request)
         except TransportError as exc:
             failure = "timeout" if str(exc) == "timeout" else "network error"
+        except TimeoutError:
+            failure = "timeout"
         except OSError:
             failure = "network error"
         if response is None:
@@ -787,6 +914,19 @@ def _str(value: object) -> str | None:
     """value if it is a non-empty string, else None."""
 
     return value if isinstance(value, str) and value else None
+
+
+def _download_failure(text: str) -> str:
+    """Fixed text for a download TransportError; its own text is never passed on."""
+
+    for known, failure in (
+        ("timeout", "timeout"),
+        ("response too large", "over the size cap"),
+        ("redirect refused", "download host not allowed"),
+    ):
+        if text.startswith(known):
+            return failure
+    return "network error"
 
 
 def _first(value: object) -> JsonObject | None:

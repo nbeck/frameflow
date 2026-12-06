@@ -1,6 +1,6 @@
-"""Reference provider contract: listing (RM3a, issue #141, ADR-0013).
+"""Reference provider contract: listing and fetch (RM3a/RM3b, issue #141, ADR-0013).
 
-Every ReferenceProvider must meet these listing rules. Each provider supplies a harness
+Every ReferenceProvider must meet these rules. Each provider supplies a harness
 that scripts its own transport; the assertions are the same for all of them.
 
 - empty library: a complete listing with no assets and no removals;
@@ -9,10 +9,13 @@ that scripts its own transport; the assertions are the same for all of them.
 - asset removed: its ID is in `removed` (incremental), or it is absent (full listing);
 - duplicate content: one asset per provider ID, and IDs stay the same across listings
   even when download URLs are re-signed;
-- retry: a rejected credential is renewed once and the call succeeds;
+- download failure: a rendition gone twice (with one fresh lookup between) raises
+  RenditionGone in exactly 4 requests; a photo no longer in the album raises RenditionGone;
+- retry: a rejected credential is renewed once and the call succeeds, when listing and
+  when fetching;
 - provider unavailable: every failure raises a ReferenceProviderError subclass.
 
-Download failure is RM3b (fetch_rendition). All data is synthetic; no network is used.
+All data is synthetic; image bytes are a JPEG built in memory. No network is used.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from conftest import FakeTransport, ck_fixture, ck_response
+from conftest import FakeTransport, ck_fixture, ck_image, ck_jpeg, ck_response
 from frameflow.providers import (
     CloudKitProvider,
     LinkRevoked,
@@ -32,6 +35,7 @@ from frameflow.providers import (
     ReferenceProvider,
     ReferenceProviderError,
     ReferenceState,
+    RenditionGone,
     Throttled,
 )
 from frameflow.providers.cloudkit import HttpResponse, TransportError
@@ -59,7 +63,18 @@ class CloudKitHarness:
         self.updated_id = "SynthMaster0001+AAAAAAAA/AAA"
         self.removed_id = "SynthMaster0002+AAAAAAAA/AAA"
         self.not_in_album_id = "SynthMaster0008+AAAAAAAA/AAA"
+        self.fetch_id = "SynthMaster0001+AAAAAAAA/AAA"
+        self.image = ck_jpeg((90, 160, 60))
         self._resolved = False
+
+    def requests(self) -> int:
+        return len(self.transport.requests)
+
+    def ready(self) -> None:
+        """Run one empty listing, so the provider holds a credential before a fetch."""
+
+        self.empty()
+        self.provider.list_changes(ReferenceState())
 
     def _resolve(self, response: HttpResponse | BaseException | None = None) -> None:
         """Script a resolve; the provider reuses its token, so only the first is sent."""
@@ -102,6 +117,68 @@ class CloudKitHarness:
         self._changes(ck_response("error_auth_failed", status=401))
         self.transport.add("POST", "/records/resolve", ck_response("resolve_ok"))
         self._changes(ck_response("changes_none"))
+
+    def _lookup(self, response: HttpResponse | BaseException) -> None:
+        self.transport.add("POST", "/records/lookup", response)
+
+    def _download(self, response: HttpResponse | BaseException) -> None:
+        self.transport.add("GET", "/photo.jpg", response)
+
+    def fetch_ok(self) -> None:
+        self._resolve()
+        self._lookup(ck_response("lookup_one"))
+        self._download(ck_image(self.image))
+
+    def fetch_gone_twice(self) -> None:
+        self._resolve()
+        for _ in range(2):
+            self._lookup(ck_response("lookup_one"))
+            self._download(HttpResponse(410, {}, b""))
+
+    def fetch_not_in_album(self) -> None:
+        self._resolve()
+        self._lookup(ck_response("lookup_not_found"))
+
+    def fetch_credential_rejected_once(self) -> None:
+        self._resolve()
+        self._lookup(ck_response("error_auth_failed", status=401))
+        self.transport.add("POST", "/records/resolve", ck_response("resolve_ok"))
+        self._lookup(ck_response("lookup_one"))
+        self._download(ck_image(self.image))
+
+    def fetch_failure(self, kind: str) -> type[ReferenceProviderError]:
+        """Script one fetch failure; return the error type the provider must raise."""
+
+        self._resolve()
+        on_lookup: dict[str, tuple[HttpResponse | BaseException, type[ReferenceProviderError]]]
+        on_lookup = {
+            "lookup server error (500)": (ck_response({}, status=500), ProviderUnavailable),
+            "lookup throttled (429)": (ck_response("error_throttled", status=429), Throttled),
+            "lookup timeout": (TransportError("timeout"), ProviderUnavailable),
+        }
+        if kind in on_lookup:
+            lookup_response, lookup_error = on_lookup[kind]
+            self._lookup(lookup_response)
+            return lookup_error
+        self._lookup(ck_response("lookup_one"))
+        on_download: dict[str, tuple[HttpResponse | BaseException, type[ReferenceProviderError]]]
+        on_download = {
+            "download server error (500)": (HttpResponse(500, {}, b""), ProviderUnavailable),
+            "download network error": (TransportError("network error"), ProviderUnavailable),
+            "download timeout": (TransportError("timeout"), ProviderUnavailable),
+            "download throttled (429)": (HttpResponse(429, {"retry-after": "60"}, b""), Throttled),
+            "download throttled (503 Retry-After)": (
+                HttpResponse(503, {"retry-after": "60"}, b""),
+                Throttled,
+            ),
+            "download over the size cap": (
+                TransportError("response too large"),
+                ProviderUnavailable,
+            ),
+        }
+        response, error = on_download[kind]
+        self._download(response)
+        return error
 
     def failure(self, kind: str) -> type[ReferenceProviderError]:
         """Script one failure; return the error type the provider must raise."""
@@ -149,6 +226,18 @@ FAILURES = [
     "throttled (429)",
     "throttled (503 retryAfter)",
     "album gone (ZONE_NOT_FOUND)",
+]
+
+FETCH_FAILURES = [
+    "lookup server error (500)",
+    "lookup throttled (429)",
+    "lookup timeout",
+    "download server error (500)",
+    "download network error",
+    "download timeout",
+    "download throttled (429)",
+    "download throttled (503 Retry-After)",
+    "download over the size cap",
 ]
 
 
@@ -250,5 +339,47 @@ def test_provider_unavailable(harness: CloudKitHarness, kind: str) -> None:
         harness.provider.list_changes(harness.stored)
 
     assert isinstance(caught.value, ReferenceProviderError)
+    if isinstance(caught.value, Throttled):
+        assert caught.value.retry_after > 0
+
+
+def test_fetch_returns_rendition_bytes(harness: CloudKitHarness) -> None:
+    harness.fetch_ok()
+
+    assert harness.provider.fetch_rendition(harness.fetch_id) == harness.image
+
+
+def test_download_failure_gone_after_one_fresh_lookup(harness: CloudKitHarness) -> None:
+    harness.ready()
+    before = harness.requests()
+    harness.fetch_gone_twice()
+
+    with pytest.raises(RenditionGone):
+        harness.provider.fetch_rendition(harness.fetch_id)
+
+    assert harness.requests() - before == 4  # lookup, 410, lookup, 410: no third try
+
+
+def test_download_failure_photo_left_the_album(harness: CloudKitHarness) -> None:
+    harness.fetch_not_in_album()
+
+    with pytest.raises(RenditionGone):
+        harness.provider.fetch_rendition(harness.fetch_id)
+
+
+def test_retry_after_rejected_credential_during_fetch(harness: CloudKitHarness) -> None:
+    harness.fetch_credential_rejected_once()
+
+    assert harness.provider.fetch_rendition(harness.fetch_id) == harness.image
+
+
+@pytest.mark.parametrize("kind", FETCH_FAILURES)
+def test_fetch_provider_unavailable(harness: CloudKitHarness, kind: str) -> None:
+    expected = harness.fetch_failure(kind)
+
+    with pytest.raises(expected) as caught:
+        harness.provider.fetch_rendition(harness.fetch_id)
+
+    assert type(caught.value) is expected
     if isinstance(caught.value, Throttled):
         assert caught.value.retry_after > 0
