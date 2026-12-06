@@ -6,6 +6,23 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 
 ## [Unreleased]
 
+### Added
+
+- Database schema v7, the storage base for reference mode (ADR-0013, ADR-0014): a `libraries`
+  table with a seeded `default` local library, a `displays` table (one library per display,
+  token stored as a SHA-256 hash), a single-row `apple_pause` table, and
+  `photos.provider_asset_id` with a unique index per library. Nothing reads these yet; current
+  behavior is unchanged.
+- `Library` domain model (replaces the unused placeholder) with the library ID rule
+  `^[a-z0-9-]{1,32}$`, and `LibraryRepository` (get, list, add, delete; the default library
+  cannot be deleted).
+
+### Upgrade notes
+
+- **Schema v7.** The first start on this version migrates the database from v6 to v7 and
+  first writes a backup to `<database>.v6.bak`. To roll back, stop FrameFlow, restore that
+  backup and run the previous image.
+
 ## [1.2.0] - 2026-12-02
 
 ### Breaking

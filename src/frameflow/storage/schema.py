@@ -1,9 +1,11 @@
 """SQLite schema definitions for FrameFlow."""
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # source_path is NULL for a detached photo: one whose path now holds different content but
 # that keeps its ID and display history until its content reappears (ADR-0012).
+# provider_asset_id is the reference provider's stable asset ID, NULL for local rows
+# (ADR-0013). It is the last column, because the v6 -> v7 step appends it with ALTER TABLE.
 PHOTOS_TABLE_COLUMNS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     library_id TEXT NOT NULL,
@@ -16,7 +18,8 @@ PHOTOS_TABLE_COLUMNS = """
     modified_at TEXT NOT NULL,
     available INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    provider_asset_id TEXT
 """
 
 PHOTOS_INDEXES_SQL = """
@@ -25,6 +28,62 @@ ON photos(library_id);
 
 CREATE INDEX IF NOT EXISTS idx_photos_content_hash
 ON photos(content_hash);
+"""
+
+# Reference rows are matched by (library_id, provider_asset_id) (ADR-0013, rule 4). Local rows
+# have no provider asset ID and are left out of the index.
+PHOTOS_PROVIDER_ASSET_INDEX_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_library_provider_asset
+ON photos(library_id, provider_asset_id)
+WHERE provider_asset_id IS NOT NULL
+"""
+
+# Libraries, reference-library displays and the global Apple pause (ADR-0014). Portable SQL
+# only: no BLOB, JSON or regex types. link_token_enc is base64 text. The library ID's slug
+# format is checked in Python (frameflow.domain.models.Library).
+LIBRARIES_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS libraries (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('local', 'ck', 'ss')),
+    link_token_enc TEXT,
+    provider_state TEXT,
+    status TEXT NOT NULL DEFAULT 'ok'
+        CHECK (status IN ('ok', 'degraded', 'revoked', 'throttled')),
+    status_detail TEXT,
+    throttled_until TEXT,
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS displays (
+    display_id TEXT NOT NULL PRIMARY KEY,
+    library_id TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(library_id) REFERENCES libraries(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_displays_library_id
+ON displays(library_id);
+
+CREATE TABLE IF NOT EXISTS apple_pause (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    paused_until TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+DEFAULT_LIBRARY_ID = "default"
+
+# Inserts the local library once; a no-op when the row already exists.
+DEFAULT_LIBRARY_SQL = """
+INSERT INTO libraries (id, name, provider)
+SELECT 'default', 'Default', 'local'
+WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = 'default')
 """
 
 SCHEMA_SQL = """
@@ -47,6 +106,8 @@ CREATE TABLE IF NOT EXISTS photo_history (
 
 {photos_indexes}
 
+{photos_provider_asset_index};
+
 CREATE INDEX IF NOT EXISTS idx_photo_history_photo_id
 ON photo_history(photo_id);
 
@@ -55,7 +116,14 @@ ON photo_history(client_name);
 
 CREATE INDEX IF NOT EXISTS idx_photo_history_displayed_at
 ON photo_history(displayed_at);
+
+{libraries_tables}
+
+{default_library};
 """.format(
     photos_table=f"CREATE TABLE IF NOT EXISTS photos ({PHOTOS_TABLE_COLUMNS});",
     photos_indexes=PHOTOS_INDEXES_SQL,
+    photos_provider_asset_index=PHOTOS_PROVIDER_ASSET_INDEX_SQL.strip(),
+    libraries_tables=LIBRARIES_TABLES_SQL,
+    default_library=DEFAULT_LIBRARY_SQL.strip(),
 )
