@@ -8,6 +8,7 @@ from frameflow.api.app import app
 from frameflow.config import (
     ConfigurationError,
     Settings,
+    link_key,
     load_settings,
     parse_display_tokens,
     validate_settings,
@@ -289,3 +290,50 @@ def test_validate_accepts_tokens_and_hides_them_from_repr(
     for secret in (_ADMIN, _KITCHEN, _OFFICE):
         assert secret not in repr(settings)
         assert secret not in str(settings.model_dump())
+
+
+# --- Album link key (ADR-0014) ----------------------------------------------------------
+
+_LINK_KEY = "S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="  # base64 of b"KEYSYNTH" * 4
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_empty_link_key_is_unset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str) -> None:
+    monkeypatch.setenv("FRAMEFLOW_LINK_KEY", raw)
+    settings = Settings(photo_library=str(tmp_path))
+
+    assert link_key(settings) is None
+    validate_settings(settings)
+
+
+@pytest.mark.unit
+def test_valid_link_key_passes_and_stays_hidden(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("FRAMEFLOW_LINK_KEY", _LINK_KEY)
+    settings = Settings(photo_library=str(tmp_path))
+
+    validate_settings(settings)
+
+    assert _LINK_KEY not in repr(settings)
+    assert _LINK_KEY not in str(settings.model_dump())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raw", [_LINK_KEY[:-4], "not base64 SYNTHETIC!", _LINK_KEY + "QUJD"])
+def test_malformed_link_key_fails_validation_without_echo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+) -> None:
+    monkeypatch.setenv("FRAMEFLOW_LINK_KEY", raw)
+    settings = Settings(photo_library=str(tmp_path))
+
+    with pytest.raises(ConfigurationError, match="FRAMEFLOW_LINK_KEY") as excinfo:
+        validate_settings(settings)
+    assert raw not in str(excinfo.value)
+
+
+@pytest.mark.unit
+def test_max_reference_libraries_must_not_be_negative() -> None:
+    with pytest.raises(ValidationError):
+        Settings(max_reference_libraries=-1)

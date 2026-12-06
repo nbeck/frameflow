@@ -11,6 +11,7 @@ from .defaults import (
     DEFAULT_GENERATED_PATH,
     DEFAULT_HOST,
     DEFAULT_LOG_LEVEL,
+    DEFAULT_MAX_REFERENCE_LIBRARIES,
     DEFAULT_PHOTO_LIBRARY,
     DEFAULT_PORT,
     DEFAULT_SYNC_ENABLED,
@@ -47,3 +48,8 @@ class Settings(BaseSettings):
     admin_token: SecretStr | None = Field(default=None)
     display_tokens: SecretStr | None = Field(default=None)
     auth_disabled: bool = Field(default=DEFAULT_AUTH_DISABLED)
+
+    # ADR-0014. Decoded only by frameflow.security.link_crypto.decode_link_key, never by
+    # pydantic, whose errors would echo the value.
+    link_key: SecretStr | None = Field(default=None)
+    max_reference_libraries: int = Field(default=DEFAULT_MAX_REFERENCE_LIBRARIES, ge=0)

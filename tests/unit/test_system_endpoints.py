@@ -348,3 +348,21 @@ def test_status_lists_display_failures_for_photos_still_in_library(tmp_path: Pat
         ]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+def test_status_and_config_never_include_the_link_key(tmp_path: Path) -> None:
+    from pydantic import SecretStr
+
+    key = "S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="  # synthetic
+    _override(settings=Settings(photo_library=str(tmp_path), link_key=SecretStr(key)))
+
+    try:
+        client = TestClient(app)
+        for path in ("/status", "/config"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert key not in response.text
+            assert "link_key" not in response.text
+    finally:
+        app.dependency_overrides.clear()

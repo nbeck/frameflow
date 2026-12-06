@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 
 from frameflow.domain import Library
@@ -30,6 +31,27 @@ class LibraryExistsError(Exception):
     def __init__(self, library_id: str) -> None:
         super().__init__(f"Library already exists: {library_id}")
         self.library_id = library_id
+
+
+class LibraryLimitError(Exception):
+    """Raised when adding a reference library would go past FRAMEFLOW_MAX_REFERENCE_LIBRARIES."""
+
+    def __init__(self, count: int, limit: int) -> None:
+        super().__init__(
+            f"reference library limit reached ({count} of {limit}); "
+            "raise FRAMEFLOW_MAX_REFERENCE_LIBRARIES to add more"
+        )
+        self.count = count
+        self.limit = limit
+
+
+@dataclass(frozen=True)
+class RemovalCounts:
+    """Rows deleted by LibraryRepository.remove_with_data."""
+
+    photos: int
+    history: int
+    displays: int
 
 
 class LibraryRepository:
@@ -95,19 +117,124 @@ class LibraryRepository:
 
         self._connection.commit()
 
-    def delete(self, library_id: str) -> bool:
-        """Delete a library and, by cascade, its displays. Returns False if it did not exist.
+    def count_reference(self) -> int:
+        """Return how many reference libraries (provider other than local) are stored."""
 
-        The default (local) library cannot be deleted. Photos, history and cache files are
-        not touched here; removing a family is the operator command's job (ADR-0014).
+        row = self._connection.execute(
+            "SELECT COUNT(*) FROM libraries WHERE provider != 'local'"
+        ).fetchone()
+        return int(row[0])
+
+    def photo_counts(self) -> dict[str, int]:
+        """Return the number of photo rows per library ID (libraries with none are absent)."""
+
+        rows = self._connection.execute(
+            "SELECT library_id, COUNT(*) FROM photos GROUP BY library_id"
+        ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def display_count(self, library_id: str) -> int:
+        """Return how many displays show this library."""
+
+        row = self._connection.execute(
+            "SELECT COUNT(*) FROM displays WHERE library_id = ?", (library_id,)
+        ).fetchone()
+        return int(row[0])
+
+    def add_reference(self, library: Library, limit: int) -> None:
+        """Store a new reference library unless `limit` reference libraries already exist.
+
+        The count and the insert run in one BEGIN IMMEDIATE transaction, so two concurrent
+        adds cannot both pass the cap. Raises LibraryLimitError or LibraryExistsError; nothing
+        is written in either case.
+        """
+
+        if library.provider == "local":
+            raise ValueError("add_reference stores reference libraries only")
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            count = self.count_reference()
+            if count >= limit:
+                raise LibraryLimitError(count, limit)
+            self._connection.execute(
+                """
+                INSERT INTO libraries (id, name, provider, link_token_enc)
+                VALUES (?, ?, ?, ?)
+                """,
+                (library.id, library.name, library.provider, library.link_token_enc),
+            )
+        except sqlite3.IntegrityError as exc:
+            self._connection.rollback()
+            if "libraries.id" in str(exc):
+                raise LibraryExistsError(library.id) from exc
+            raise
+        except BaseException:
+            self._connection.rollback()
+            raise
+        self._connection.commit()
+
+    def set_link(self, library_id: str, link_token_enc: str) -> bool:
+        """Replace a reference library's stored link. Returns False if there is no such row.
+
+        A new link means a new album: provider_state, status, status_detail, throttled_until
+        and last_synced_at are reset, so the next sync relists it.
+        """
+
+        cursor = self._connection.execute(
+            """
+            UPDATE libraries
+            SET link_token_enc = ?,
+                provider_state = NULL,
+                status = 'ok',
+                status_detail = NULL,
+                throttled_until = NULL,
+                last_synced_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND provider != 'local'
+            """,
+            (link_token_enc, library_id),
+        )
+        self._connection.commit()
+        return cursor.rowcount > 0
+
+    def remove_with_data(self, library_id: str) -> RemovalCounts | None:
+        """Delete a library with its photos, their history and its displays, in one transaction.
+
+        Returns the counts, or None if the library does not exist. Any failure rolls the
+        whole transaction back. The default (local) library cannot be removed. Cache files
+        are not touched here; the operator command removes them after the commit (ADR-0014).
         """
 
         if library_id == DEFAULT_LIBRARY_ID:
-            raise ValueError("The default library cannot be deleted")
+            raise ValueError("The default library cannot be removed")
 
-        cursor = self._connection.execute("DELETE FROM libraries WHERE id = ?", (library_id,))
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            exists = self._connection.execute(
+                "SELECT 1 FROM libraries WHERE id = ?", (library_id,)
+            ).fetchone()
+            if exists is None:
+                self._connection.rollback()
+                return None
+            history = self._connection.execute(
+                """
+                DELETE FROM photo_history
+                WHERE photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+                """,
+                (library_id,),
+            ).rowcount
+            photos = self._connection.execute(
+                "DELETE FROM photos WHERE library_id = ?", (library_id,)
+            ).rowcount
+            displays = self._connection.execute(
+                "DELETE FROM displays WHERE library_id = ?", (library_id,)
+            ).rowcount
+            self._connection.execute("DELETE FROM libraries WHERE id = ?", (library_id,))
+        except BaseException:
+            self._connection.rollback()
+            raise
         self._connection.commit()
-        return cursor.rowcount > 0
+        return RemovalCounts(photos=photos, history=history, displays=displays)
 
 
 def _format(value: datetime | None) -> str | None:

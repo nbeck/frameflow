@@ -120,6 +120,65 @@ account someone else can see, or a log you do not control (below).
 Display tokens give read-only access to one display's rotation, so a leaked display token
 exposes one display's photos until it is rotated.
 
+## Reference libraries: link key and operator CLI
+
+A reference library mirrors a shared album (ADR-0014). Its shared-album link is a bearer
+secret: anyone holding it can see the album. FrameFlow stores only the link's token,
+encrypted with AES-256-GCM under `FRAMEFLOW_LINK_KEY`, bound to the library ID. The link and
+the key never appear in logs, `/status`, `/config` or command output.
+
+**Unverified:** the accepted link shape, `https://photos.icloud.com/shared/album/<token>`,
+comes from spike code, not from Apple documentation.
+
+### Generate and store the key
+
+```bash
+KEY=$(python3 -c "import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())")
+echo "FRAMEFLOW_LINK_KEY=$KEY" >> ~/frameflow/frameflow.env
+unset KEY
+chmod 600 ~/frameflow/frameflow.env
+docker compose up -d --force-recreate
+```
+
+**Back up the key with the database, but store the two apart.** A stolen database alone
+reveals no links. A database without its key means re-entering every link with `set-link`.
+Changing the key has the same effect: every stored link must be entered again.
+
+### Fail closed
+
+With at least one reference library in the database, FrameFlow refuses to start when:
+
+- `FRAMEFLOW_LINK_KEY` is unset or malformed;
+- the key does not decrypt a stored link (wrong key, or a damaged row);
+- a reference library has no stored link.
+
+This affects every display, local ones included. With `restart: unless-stopped` the
+container then restarts in a loop. `docker compose logs frameflow` names the reason and the
+library, without any secret. A database with only the local library needs no key.
+
+### Operator CLI
+
+Links are read from a hidden prompt, or from stdin when it is not a terminal. Never pass a
+link as an argument: arguments land in shell history and in `ps`. The CLI refuses anything
+that looks like a link in its arguments.
+
+```bash
+docker compose exec frameflow frameflow admin library add smiths --name "Smiths"   # prompts for the link
+docker compose exec frameflow frameflow admin library list
+docker compose exec frameflow frameflow admin library set-link smiths              # replace the link
+docker compose exec frameflow frameflow admin library remove smiths                # asks you to type the ID
+```
+
+To pipe a link in (for example from a password manager), add `-T` so stdin is passed through
+without a terminal: `pbpaste | docker compose exec -T frameflow frameflow admin library add smiths --name "Smiths"`.
+`remove` without a terminal needs `--yes`. It deletes the library's photos, history and
+displays in one transaction, then its display cache. The `default` library cannot be added,
+changed or removed. `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps how many reference
+libraries exist.
+
+Exit codes: `0` success, `1` failure, `2` usage error, `3` configuration error (missing or
+malformed key, missing or wrong-version database).
+
 ## Cloudflare Access (optional extra layer)
 
 Cloudflare Access can sit in front of FrameFlow as defence in depth. It does not replace

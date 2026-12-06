@@ -53,3 +53,26 @@ def test_main_passes_app_import_string() -> None:
         main()
 
     assert mock_run.call_args[0][0] == "frameflow.api.app:app"
+
+
+def test_main_dispatches_admin_commands_without_starting_the_server() -> None:
+    with (
+        patch("frameflow.cli.main.run", return_value=3) as mock_cli,
+        patch("frameflow.__main__.uvicorn.run") as mock_run,
+        pytest.raises(SystemExit) as excinfo,
+    ):
+        main(["admin", "library", "list"])
+
+    assert excinfo.value.code == 3
+    mock_cli.assert_called_once_with(["library", "list"])
+    mock_run.assert_not_called()
+
+
+def test_main_with_empty_argv_starts_the_server() -> None:
+    with (
+        patch("frameflow.__main__.load_settings", return_value=Settings(photo_library="/p")),
+        patch("frameflow.__main__.uvicorn.run") as mock_run,
+    ):
+        main([])
+
+    mock_run.assert_called_once()
