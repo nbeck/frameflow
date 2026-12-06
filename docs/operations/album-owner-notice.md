@@ -20,6 +20,9 @@ It never stores your original photos, your file names, or where a photo was take
 
 ## Your link
 
+Send a link that starts https://photos.icloud.com/shared/album/. An older "Public Website"
+link won't work; copy a fresh link from Photos.
+
 Your share link is stored encrypted. It is never shown on any screen and never written to a
 log.
 

@@ -5,10 +5,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from frameflow.api.dependencies import get_database_connection, get_display_image_cache
+from frameflow.api.dependencies import (
+    check_display_sources,
+    get_database_connection,
+    get_display_image_cache,
+)
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
-from frameflow.config import load_settings, parse_display_tokens, validate_settings
+from frameflow.config import load_settings, validate_settings
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.stored_links import verify_stored_links
 from frameflow.workers import SyncLoop
@@ -29,20 +33,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.database_path,
         settings.sync_enabled,
     )
-    display_count = len(parse_display_tokens(settings))
+    # ADR-0014: fail closed before the first request if a stored link cannot be decrypted.
+    connection = get_database_connection()
+    references = verify_stored_links(settings, connection)
+    if references:
+        _logger.info("reference libraries=%d, stored links verified", references)
+    # A display_id in both sources fails startup; the error names IDs only.
+    env_displays, table_displays = check_display_sources(settings, connection)
     if settings.auth_disabled:
         _logger.warning("auth=DISABLED: every route is open (FRAMEFLOW_AUTH_DISABLED=true)")
     else:
-        _logger.info("auth=enabled displays=%d", display_count)
-        if display_count == 0:
+        _logger.info(
+            "auth=enabled displays=%d (env=%d, table=%d)",
+            env_displays + table_displays,
+            env_displays,
+            table_displays,
+        )
+        if env_displays + table_displays == 0:
             _logger.warning(
                 "No display tokens configured: every display request will get 401 "
-                "(set FRAMEFLOW_DISPLAY_TOKENS)"
+                "(set FRAMEFLOW_DISPLAY_TOKENS or run frameflow admin display add)"
             )
-    # ADR-0014: fail closed before the first request if a stored link cannot be decrypted.
-    references = verify_stored_links(settings, get_database_connection())
-    if references:
-        _logger.info("reference libraries=%d, stored links verified", references)
     # Before the sync loop starts and before the first request (uvicorn serves none until
     # lifespan startup returns).
     moved = get_display_image_cache().move_legacy_files()

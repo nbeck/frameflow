@@ -1,6 +1,7 @@
 """FrameFlow storage package."""
 
 from .database import DatabaseUnavailableError, initialize_database, open_existing
+from .displays import DisplayExistsError, DisplayRepository, DisplayRow, NoSuchLibraryError
 from .libraries import LibraryExistsError, LibraryLimitError, LibraryRepository, RemovalCounts
 from .migrations import get_schema_version, set_schema_version
 from .photos import PhotoConflictError, PhotoRepository
@@ -9,9 +10,13 @@ from .schema import DEFAULT_LIBRARY_ID
 __all__ = [
     "DEFAULT_LIBRARY_ID",
     "DatabaseUnavailableError",
+    "DisplayExistsError",
+    "DisplayRepository",
+    "DisplayRow",
     "LibraryExistsError",
     "LibraryLimitError",
     "LibraryRepository",
+    "NoSuchLibraryError",
     "PhotoConflictError",
     "PhotoRepository",
     "RemovalCounts",

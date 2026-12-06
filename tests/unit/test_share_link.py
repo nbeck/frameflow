@@ -71,5 +71,7 @@ def test_rejects_unsupported_links_without_echo(text: str) -> None:
     ],
 )
 def test_rejects_legacy_links(text: str) -> None:
-    with pytest.raises(LinkFormatError, match="legacy"):
+    with pytest.raises(LinkFormatError, match="Public Website") as caught:
         parse_share_link(text)
+    assert "SYNTHETIC" not in str(caught.value)
+    assert text not in str(caught.value)

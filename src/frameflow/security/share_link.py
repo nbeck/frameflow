@@ -20,7 +20,10 @@ _PATH = re.compile(r"/shared/album/([A-Za-z0-9_-]{8,128})/?")
 _LEGACY_HOSTS = frozenset({"www.icloud.com", "icloud.com", "share.icloud.com"})
 _LEGACY_PATH = re.compile(r"/(sharedalbum|sharedstreams)(/|$)", re.IGNORECASE)
 _UNSUPPORTED = "not a supported iCloud shared album link"
-_LEGACY = "legacy shared album links are not supported yet"
+_LEGACY = (
+    'this is an older iCloud "Public Website" album link; FrameFlow needs a link that starts '
+    "https://photos.icloud.com/shared/album/. Ask the album owner to copy a fresh link from Photos"
+)
 
 
 class LinkFormatError(ValueError):

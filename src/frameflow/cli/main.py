@@ -116,11 +116,12 @@ Handler = Callable[[argparse.Namespace, Context], int]
 
 def build_parser() -> argparse.ArgumentParser:
     # Imported here so `frameflow` (the server) never loads the CLI's commands.
-    from frameflow.cli import library
+    from frameflow.cli import display, library
 
     parser = _Parser(prog="frameflow admin", description="FrameFlow operator commands.")
-    groups = parser.add_subparsers(dest="group", required=True, metavar="{library}")
+    groups = parser.add_subparsers(dest="group", required=True, metavar="{library,display}")
     library.register(groups)
+    display.register(groups)
     return parser
 
 

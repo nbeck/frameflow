@@ -4,6 +4,7 @@
 import io
 import json
 import socket
+import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -12,9 +13,11 @@ from urllib.parse import urlsplit
 import pytest
 from PIL import Image
 
-from frameflow.api.dependencies import get_auth_config, get_settings
+from frameflow.api.app import app
+from frameflow.api.dependencies import get_auth_config, get_display_repository, get_settings
 from frameflow.metadata import register_image_formats
 from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
+from frameflow.storage import DisplayRepository, initialize_database
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
@@ -37,6 +40,29 @@ def _auth_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
     yield
     get_settings.cache_clear()
     get_auth_config.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_display_repository(tmp_path: Path) -> Iterator[None]:
+    """Give display auth an empty per-test displays table, never the default database path.
+
+    The database is created only if a request reaches require_display_token. Tests of the
+    displays table override get_display_repository themselves.
+    """
+
+    connections: list[sqlite3.Connection] = []
+
+    def repository() -> DisplayRepository:
+        if not connections:
+            connections.append(initialize_database(tmp_path / "displays-auth.db"))
+        return DisplayRepository(connections[0])
+
+    app.dependency_overrides[get_display_repository] = repository
+    yield
+    if app.dependency_overrides.get(get_display_repository) is repository:
+        del app.dependency_overrides[get_display_repository]
+    for connection in connections:
+        connection.close()
 
 
 def _write_heic(path: Path, size: tuple[int, int]) -> Path:
