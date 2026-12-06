@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared pytest configuration for FrameFlow tests."""
 
+import io
 import json
 import socket
 from collections.abc import Callable, Iterator, Mapping
@@ -105,6 +106,23 @@ def ck_response(
 
     body = ck_fixture(name_or_body) if isinstance(name_or_body, str) else name_or_body
     return HttpResponse(status=status, headers=dict(headers or {}), body=json.dumps(body).encode())
+
+
+def ck_jpeg(
+    color: tuple[int, int, int] = (40, 120, 200), size: tuple[int, int] = (16, 12)
+) -> bytes:
+    """A synthetic solid-colour JPEG, built in memory (the rendition bytes in fetch tests)."""
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def ck_image(data: bytes | None = None, status: int = 200) -> HttpResponse:
+    """A CDN response carrying JPEG bytes (a fresh synthetic JPEG by default)."""
+
+    body = ck_jpeg() if data is None else data
+    return HttpResponse(status=status, headers={"content-type": "image/jpeg"}, body=body)
 
 
 class FakeTransport:

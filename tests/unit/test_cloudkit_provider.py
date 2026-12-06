@@ -1,8 +1,12 @@
-"""CloudKitProvider listing (RM3a, issue #141). All data is synthetic; no network is used."""
+"""CloudKitProvider listing and fetch (RM3a/RM3b, issue #141).
+
+All data is synthetic; no network is used.
+"""
 
 from __future__ import annotations
 
 import copy
+import io
 import json
 import logging
 import traceback
@@ -14,18 +18,27 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from PIL import Image
 
-from conftest import FakeTransport, ck_fixture, ck_response
+from conftest import FakeTransport, ck_fixture, ck_image, ck_jpeg, ck_response
 from frameflow.providers import (
     CloudKitProvider,
     ProviderUnavailable,
     ReferenceListing,
     ReferenceProviderError,
     ReferenceState,
+    RenditionGone,
     Throttled,
     TokenExpired,
+    cloudkit,
 )
-from frameflow.providers.cloudkit import HttpRequest, HttpResponse, TransportError
+from frameflow.providers.cloudkit import (
+    DOWNLOAD_MAX_BYTES,
+    HttpRequest,
+    HttpResponse,
+    TransportError,
+    UrllibTransport,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("cloudkit_no_network")]
 
@@ -36,6 +49,7 @@ OWNER = "_synthetic_owner"
 PARTITION = "p00-ckdatabasews.icloud.com"
 D2020 = datetime(2020, 1, 1, tzinfo=UTC)
 MARKERS = ("LINKTOKENSYNTH", "ANONTOKENSYNTH", "SIGNEDURLSYNTH")
+CDN = "https://cvws.icloud-content.com"
 
 
 def master(n: int) -> str:
@@ -558,18 +572,411 @@ def test_provider_repr_and_empty_link_token() -> None:
     assert "   " not in str(caught.value)
 
 
-def test_fetch_rendition_is_not_built_yet() -> None:
-    provider = CloudKitProvider("lib-synth", LINK, transport=FakeTransport())
-
-    with pytest.raises(NotImplementedError):
-        provider.fetch_rendition(master(1))
-
-
 def test_default_transport_cannot_reach_the_network() -> None:
     provider = CloudKitProvider("lib-synth", LINK)
 
     with pytest.raises(RuntimeError, match="network blocked"):
         provider.list_changes(ReferenceState())
+    with pytest.raises(RuntimeError, match="network blocked"):
+        provider.fetch_rendition(master(1))
+
+
+# --- fetch_rendition (RM3b, plan 2.4) --------------------------------------------------
+
+
+def add_lookup(transport: FakeTransport, response: HttpResponse | BaseException) -> None:
+    transport.add("POST", "/shared/records/lookup", response)
+
+
+def add_download(transport: FakeTransport, response: HttpResponse | BaseException) -> None:
+    transport.add("GET", "/photo.jpg", response)
+
+
+def lookup_body(mutate: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+    """lookup_one with the master's fields changed by mutate."""
+
+    body = ck_fixture("lookup_one")
+    if mutate is not None:
+        mutate(body["records"][0]["fields"])
+    return body
+
+
+def resigned(name: str = "lookup_one") -> HttpResponse:
+    """A lookup whose download URLs were signed again."""
+
+    text = json.dumps(ck_fixture(name)).replace("/B/SIGNEDURLSYNTH", "/B2/SIGNEDURLSYNTH")
+    return ck_response(json.loads(text))
+
+
+def downloads(transport: FakeTransport) -> list[HttpRequest]:
+    return [r for r in transport.requests if r.method == "GET"]
+
+
+def test_fetch_rendition_returns_the_jpeg_bytes(
+    fake_transport: FakeTransport, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    image = ck_jpeg((200, 30, 30))
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image(image))
+
+    data = make(fake_transport).fetch_rendition(master(1))
+
+    assert data == image
+    with Image.open(io.BytesIO(data)) as decoded:
+        assert decoded.format == "JPEG"
+    assert fake_transport.bodies()[1] == {
+        "records": [{"recordName": master(1)}],
+        "zoneID": ck_fixture("resolve_ok")["results"][0]["zoneID"],
+    }
+    (get,) = downloads(fake_transport)
+    assert get.url == f"{CDN}/B/SIGNEDURLSYNTH-0001-JPEGMed/photo.jpg?o=SYNTH&e=0"
+    assert get.body is None
+    assert get.max_bytes == DOWNLOAD_MAX_BYTES == 64 * 1024 * 1024
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "rendition=resJPEGMed" in logged
+    assert master(1) not in logged
+    assert "SynthMaster" not in logged
+
+
+def test_download_sends_no_credentials(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image())
+
+    make(fake_transport).fetch_rendition(master(1))
+
+    lookup, get = fake_transport.requests[1], downloads(fake_transport)[0]
+    assert ANON in lookup.url  # the API call carries the anonymous token ...
+    sent = get.url + json.dumps(dict(get.headers))
+    for secret in (LINK, ANON, "sharing_url_key", "publicAccessAuthToken"):
+        assert secret not in sent  # ... the download carries none
+    assert {name.lower() for name in get.headers} == {"user-agent"}
+
+
+@pytest.mark.parametrize(
+    ("removed", "expected"),
+    [
+        ((), "JPEGMed"),
+        (("resJPEGMedRes",), "JPEGLarge"),
+        (("resJPEGMedRes", "resJPEGLargeRes"), "Original"),
+    ],
+)
+def test_fetch_chooses_the_rendition_listing_chooses(
+    fake_transport: FakeTransport, removed: tuple[str, ...], expected: str
+) -> None:
+    def drop(fields: dict[str, Any]) -> None:
+        for name in removed:
+            del fields[name]
+
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response(lookup_body(drop)))
+    add_download(fake_transport, ck_image())
+
+    make(fake_transport).fetch_rendition(master(1))
+
+    assert f"SIGNEDURLSYNTH-0001-{expected}/photo.jpg" in downloads(fake_transport)[0].url
+
+
+def test_fetch_master_without_rendition_is_gone(fake_transport: FakeTransport) -> None:
+    def drop(fields: dict[str, Any]) -> None:
+        for name in ("resJPEGMedRes", "resJPEGLargeRes", "resOriginalRes"):
+            del fields[name]
+
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response(lookup_body(drop)))
+
+    with pytest.raises(RenditionGone):
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert downloads(fake_transport) == []
+
+
+def test_fetch_410_looks_up_once_more_and_downloads_again(fake_transport: FakeTransport) -> None:
+    image = ck_jpeg((10, 200, 10))
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, HttpResponse(410, {}, b""))
+    add_lookup(fake_transport, resigned())
+    add_download(fake_transport, ck_image(image))
+
+    assert make(fake_transport).fetch_rendition(master(1)) == image
+
+    first, second = downloads(fake_transport)
+    assert "/B/SIGNEDURLSYNTH" in first.url
+    assert "/B2/SIGNEDURLSYNTH" in second.url  # the fresh URL, not the stale one
+
+
+def test_fetch_410_twice_is_gone(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    for _ in range(2):
+        add_lookup(fake_transport, ck_response("lookup_one"))
+        add_download(fake_transport, HttpResponse(410, {}, b""))
+
+    with pytest.raises(RenditionGone) as caught:
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert caught.value.status == 410
+    assert len(fake_transport.requests) == 5  # resolve + (lookup, GET) x 2, no third try
+
+
+def test_fetch_master_not_found_is_gone(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_not_found"))
+
+    with pytest.raises(RenditionGone) as caught:
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert caught.value.server_error_code == "NOT_FOUND"
+    assert downloads(fake_transport) == []
+
+
+def test_fetch_deleted_master_is_gone(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(
+        fake_transport, ck_response({"records": [{"recordName": master(1), "deleted": True}]})
+    )
+
+    with pytest.raises(RenditionGone):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"records": []},
+        {"records": [{"recordName": master(2)}, {"recordName": master(3)}]},
+        {"records": [{"recordName": master(1), "recordType": "CPLAsset", "fields": {}}]},
+    ],
+    ids=["no records key", "no records", "other names", "not a master"],
+)
+def test_fetch_lookup_of_unexpected_shape_is_unavailable(
+    fake_transport: FakeTransport, body: dict[str, Any]
+) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response(body))
+
+    with pytest.raises(ProviderUnavailable, match="unexpected response shape"):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+def test_fetch_url_without_placeholder_is_unexpected_shape(fake_transport: FakeTransport) -> None:
+    def plain(fields: dict[str, Any]) -> None:
+        fields["resJPEGMedRes"]["value"]["downloadURL"] = f"{CDN}/B/SIGNEDURLSYNTH-0001/x.jpg"
+
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response(lookup_body(plain)))
+
+    with pytest.raises(ProviderUnavailable, match="unexpected response shape"):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+def test_fetch_401_on_lookup_renews_once_and_retries(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("error_auth_failed", status=401))
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image())
+
+    assert make(fake_transport).fetch_rendition(master(1))
+    assert len(fake_transport.requests) == 5
+
+
+def test_fetch_second_401_on_lookup_is_token_expired(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("error_auth_failed", status=401))
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("error_auth_failed", status=401))
+
+    with pytest.raises(TokenExpired):
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert downloads(fake_transport) == []
+
+
+def test_fetch_reuses_the_token_listing_resolved(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_changes(fake_transport, ck_response("changes_none"))
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image())
+    provider = make(fake_transport)
+
+    provider.list_changes(STORED)
+    provider.fetch_rendition(master(1))
+
+    assert [p.rsplit("/", 1)[-1] for p in fake_transport.paths()] == [
+        "resolve",
+        "zone",
+        "lookup",
+        "photo.jpg",
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "https://cvws.icloud-content.com:8443/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "https://cvws.icloud-content.com.evil.example/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "https://evilicloud-content.com/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "https://ckdatabasews.icloud.com/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "https://evil.example.com/B/SIGNEDURLSYNTH-0001/${f}?o=SYNTH",
+        "ftp://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001/${f}",
+        "https://cvws.icloud-content.com:notaport/B/SIGNEDURLSYNTH-0001/${f}",
+    ],
+    ids=[
+        "http",
+        "port 8443",
+        "suffix then other domain",
+        "no dot before suffix",
+        "API host",
+        "other host",
+        "ftp",
+        "bad port",
+    ],
+)
+def test_download_host_outside_the_cdn_is_refused_before_any_request(
+    fake_transport: FakeTransport, url: str
+) -> None:
+    def elsewhere(fields: dict[str, Any]) -> None:
+        fields["resJPEGMedRes"]["value"]["downloadURL"] = url
+
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response(lookup_body(elsewhere)))
+
+    with pytest.raises(ProviderUnavailable, match="download host not allowed"):
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert downloads(fake_transport) == []
+
+
+def test_download_redirect_off_the_cdn_is_refused(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, TransportError("redirect refused"))
+
+    with pytest.raises(ProviderUnavailable, match="download host not allowed"):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+def test_default_download_transport_follows_redirects_only_to_the_cdn() -> None:
+    provider = CloudKitProvider("lib-synth", LINK)
+    api, download = provider._transport, provider._download_transport
+
+    assert isinstance(api, UrllibTransport)
+    assert isinstance(download, UrllibTransport)
+    assert download is not api
+
+    def suffixes(transport: UrllibTransport) -> list[tuple[str, ...]]:
+        handlers = transport._opener.handlers  # type: ignore[attr-defined]
+        return [h._suffixes for h in handlers if isinstance(h, cloudkit._AllowlistRedirectHandler)]
+
+    assert suffixes(download) == [(".icloud-content.com",)]
+    assert suffixes(api) == [(".icloud.com",)]
+
+
+def test_download_over_the_cap_is_unavailable(
+    fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cloudkit, "DOWNLOAD_MAX_BYTES", 100)
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image(b"\xff" * 101))
+
+    with pytest.raises(ProviderUnavailable, match="over the size cap"):
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert downloads(fake_transport)[0].max_bytes == 100  # the transport stops reading too
+
+
+def test_download_cut_off_by_the_transport_cap_is_unavailable(
+    fake_transport: FakeTransport,
+) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, TransportError("response too large"))
+
+    with pytest.raises(ProviderUnavailable, match="over the size cap"):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+def test_download_of_exactly_the_cap_is_returned(
+    fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cloudkit, "DOWNLOAD_MAX_BYTES", 100)
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image(b"\xff" * 100))
+
+    assert len(make(fake_transport).fetch_rendition(master(1))) == 100
+
+
+def test_empty_download_is_unavailable(fake_transport: FakeTransport) -> None:
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response("lookup_one"))
+    add_download(fake_transport, ck_image(b""))
+
+    with pytest.raises(ProviderUnavailable, match="empty response"):
+        make(fake_transport).fetch_rendition(master(1))
+
+
+def test_fetch_rendition_needs_an_id() -> None:
+    with pytest.raises(ValueError, match="must not be empty"):
+        CloudKitProvider("lib-synth", LINK, transport=FakeTransport()).fetch_rendition("")
+
+
+THROTTLE_BODY = ck_fixture("error_throttled")
+FETCH_FAILURES: dict[str, tuple[HttpResponse | BaseException, type[ReferenceProviderError], float]]
+FETCH_FAILURES = {
+    "429 with body": (ck_response("error_throttled", status=429), Throttled, 120.0),
+    "429 with header": (HttpResponse(429, {"retry-after": "90"}, b"<html>"), Throttled, 90.0),
+    "429 bare": (HttpResponse(429, {}, b""), Throttled, 3600.0),
+    "THROTTLED code": (ck_response("error_throttled", status=503), Throttled, 120.0),
+    "503 retryAfter body": (ck_response("error_try_again_later", status=503), Throttled, 60.0),
+    "503 Retry-After header": (HttpResponse(503, {"retry-after": "45"}, b""), Throttled, 45.0),
+    "503 no retryAfter": (HttpResponse(503, {}, b"<html>"), ProviderUnavailable, 0),
+    "500": (HttpResponse(500, {}, b"<html>"), ProviderUnavailable, 0),
+    "502": (HttpResponse(502, {}, b"<html>"), ProviderUnavailable, 0),
+    "403": (HttpResponse(403, {}, b""), ProviderUnavailable, 0),
+    "network error": (TransportError("network error"), ProviderUnavailable, 0),
+    "timeout": (TransportError("timeout"), ProviderUnavailable, 0),
+    "TimeoutError": (TimeoutError("timed out"), ProviderUnavailable, 0),
+    "OSError": (OSError("connection reset"), ProviderUnavailable, 0),
+}
+
+
+@pytest.mark.parametrize("stage", ["lookup", "download"])
+@pytest.mark.parametrize("kind", list(FETCH_FAILURES))
+def test_fetch_error_mapping(fake_transport: FakeTransport, stage: str, kind: str) -> None:
+    response, expected, retry_after = FETCH_FAILURES[kind]
+    add_resolve(fake_transport)
+    if stage == "lookup":
+        add_lookup(fake_transport, response)
+    else:
+        add_lookup(fake_transport, ck_response("lookup_one"))
+        add_download(fake_transport, response)
+
+    with pytest.raises(expected) as caught:
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert type(caught.value) is expected  # not retried, not mapped to RenditionGone
+    if isinstance(caught.value, Throttled):
+        assert caught.value.retry_after == pytest.approx(retry_after)
+    if "timeout" in kind.lower():
+        assert "timeout" in str(caught.value)
+
+
+def test_fetch_record_level_throttle_is_throttled(fake_transport: FakeTransport) -> None:
+    record = {"recordName": master(1), "serverErrorCode": "THROTTLED", "retryAfter": 30}
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response({"records": [record]}))
+
+    with pytest.raises(Throttled) as caught:
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert caught.value.retry_after == 30.0
 
 
 # --- redaction proof (plan section 4) --------------------------------------------------
@@ -651,6 +1058,101 @@ def _entry_lookup(t: FakeTransport) -> None:
     t.add("POST", "/shared/records/lookup", ck_response(LEAKY_BODY, status=500))
 
 
+SIGNED = f"{CDN}/B/SIGNEDURLSYNTH-0001-JPEGMed/photo.jpg?o=SYNTH&e=0"
+
+
+def _fetch_success(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, ck_image())
+
+
+def _fetch_410_then_success(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, HttpResponse(410, {}, f"gone {SIGNED}".encode()))
+    add_lookup(t, resigned())
+    add_download(t, ck_image())
+
+
+def _fetch_410_twice(t: FakeTransport) -> None:
+    add_resolve(t)
+    for _ in range(2):
+        add_lookup(t, ck_response("lookup_one"))
+        add_download(t, ck_response({"reason": f"gone {SIGNED} {LINK} {ANON}"}, status=410))
+
+
+def _fetch_not_found(t: FakeTransport) -> None:
+    body = ck_fixture("lookup_not_found")
+    body["records"][0]["reason"] = f"{LEAKY_URL} {LINK} {ANON}"
+    add_resolve(t)
+    add_lookup(t, ck_response(body))
+
+
+def _fetch_401_on_lookup(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("error_auth_failed", status=401))
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, ck_image())
+
+
+def _fetch_401_twice(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("error_auth_failed", status=401))
+    add_resolve(t)
+    add_lookup(t, ck_response("error_auth_failed", status=401))
+
+
+def _fetch_timeout(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, TransportError(f"timeout reading {SIGNED}"))
+
+
+def _fetch_timeout_error(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, TimeoutError(f"timed out {SIGNED}"))
+
+
+def _fetch_host_refused(t: FakeTransport) -> None:
+    def elsewhere(fields: dict[str, Any]) -> None:
+        url = fields["resJPEGMedRes"]["value"]["downloadURL"]
+        fields["resJPEGMedRes"]["value"]["downloadURL"] = url.replace(
+            "cvws.icloud-content.com", "evil.example.com"
+        )
+
+    add_resolve(t)
+    add_lookup(t, ck_response(lookup_body(elsewhere)))
+
+
+def _fetch_over_cap(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, ck_image(b"\xff" * (DOWNLOAD_MAX_BYTES + 1)))
+
+
+def _fetch_download_500(t: FakeTransport) -> None:
+    add_resolve(t)
+    add_lookup(t, ck_response("lookup_one"))
+    add_download(t, ck_response(LEAKY_BODY, status=500))
+
+
+FETCH_SCENARIOS: dict[str, Script] = {
+    "success": _fetch_success,
+    "410 then success": _fetch_410_then_success,
+    "410 twice": _fetch_410_twice,
+    "lookup NOT_FOUND": _fetch_not_found,
+    "401 on lookup then retry": _fetch_401_on_lookup,
+    "401 twice on lookup": _fetch_401_twice,
+    "download timeout with signed URL": _fetch_timeout,
+    "download TimeoutError with signed URL": _fetch_timeout_error,
+    "download host refused": _fetch_host_refused,
+    "over cap": _fetch_over_cap,
+    "download 500 leaky body": _fetch_download_500,
+}
+
 SCENARIOS: dict[str, Script] = {
     "success": _success,
     "401 then retry": _retry_401,
@@ -667,22 +1169,36 @@ SCENARIOS: dict[str, Script] = {
 }
 
 
+CASES = [("list", name) for name in SCENARIOS] + [("fetch", name) for name in FETCH_SCENARIOS]
+NO_ERROR = {
+    ("list", "success"),
+    ("list", "401 then retry"),
+    ("fetch", "success"),
+    ("fetch", "410 then success"),
+    ("fetch", "401 on lookup then retry"),
+}
+
+
 def _assert_clean(text: str, where: str) -> None:
-    for marker in MARKERS:
+    for marker in (*MARKERS, "SynthMaster"):  # secrets, and no record name either
         assert marker not in text, f"{marker} leaked in {where}"
 
 
-@pytest.mark.parametrize("scenario", list(SCENARIOS))
+@pytest.mark.parametrize(("call", "scenario"), CASES, ids=[f"{c}: {n}" for c, n in CASES])
 def test_no_secret_in_logs_or_exceptions(
-    fake_transport: FakeTransport, caplog: pytest.LogCaptureFixture, scenario: str
+    fake_transport: FakeTransport, caplog: pytest.LogCaptureFixture, call: str, scenario: str
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    SCENARIOS[scenario](fake_transport)
-    state = STORED if scenario != "success" else ReferenceState()
+    provider = make(fake_transport)
 
     error: ReferenceProviderError | None = None
     try:
-        make(fake_transport).list_changes(state)
+        if call == "list":
+            SCENARIOS[scenario](fake_transport)
+            provider.list_changes(STORED if scenario != "success" else ReferenceState())
+        else:
+            FETCH_SCENARIOS[scenario](fake_transport)
+            provider.fetch_rendition(master(1))
     except ReferenceProviderError as exc:
         error = exc
 
@@ -692,7 +1208,7 @@ def test_no_secret_in_logs_or_exceptions(
         _assert_clean(str(record.args), "log args")
         if record.exc_info:
             _assert_clean(logging.Formatter().formatException(record.exc_info), "log exc_info")
-    if scenario in ("success", "401 then retry"):
+    if (call, scenario) in NO_ERROR:
         assert error is None
         return
     assert error is not None
