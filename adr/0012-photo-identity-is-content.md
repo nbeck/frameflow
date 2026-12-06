@@ -57,7 +57,7 @@ Consequences of the rules:
 - An edited photo is a new photo with no history. Under least-recently-displayed rotation it
   is shown next. This is accepted.
 - A reused file name starts with a clean history.
-- Rows with a `NULL` path are never returned by `list_all`, `list_paths` or `get_by_id`, and
+- Local rows with a `NULL` path (detached rows) are never returned by `list_all`, `list_paths` or `get_by_id`, and
   `delete_missing` never removes them. For local rows, `source_path` is required. Reference rows
   have no path (ADR-0013).
 
