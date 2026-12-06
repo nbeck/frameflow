@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -207,6 +208,62 @@ class LibraryRepository:
             WHERE id = ? AND provider != 'local'
             """,
             (link_token_enc, library_id),
+        )
+        self._connection.commit()
+        return cursor.rowcount > 0
+
+    def reference_libraries(self) -> builtins.list[Library]:
+        """Return every reference library (provider != 'local'), ordered by ID."""
+
+        query = (
+            f"SELECT {_COLUMNS} FROM libraries"  # noqa: S608 (constant columns)
+            " WHERE provider != 'local' ORDER BY id"
+        )
+        return [_to_library(row) for row in self._connection.execute(query).fetchall()]
+
+    def set_status(
+        self,
+        library_id: str,
+        status: str,
+        detail: str | None = None,
+        throttled_until: datetime | None = None,
+    ) -> bool:
+        """Record a sync outcome that wrote no photos. Returns False if there is no such row.
+
+        status is "ok", "degraded", "revoked" or "throttled"; detail is a short code such as
+        "anomaly", never provider text. A successful sync sets status through
+        PhotoRepository.apply_reference_changes instead.
+        """
+
+        cursor = self._connection.execute(
+            """
+            UPDATE libraries
+            SET status = ?,
+                status_detail = ?,
+                throttled_until = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (status, detail, _format(throttled_until), library_id),
+        )
+        self._connection.commit()
+        return cursor.rowcount > 0
+
+    def accept_sync(self, library_id: str) -> bool:
+        """Let the next sync apply a held anomaly (ADR-0013, "Accepted risk").
+
+        Returns True only if the library was held (status_detail 'anomaly'). The flag is
+        one-shot: the next successful apply clears status_detail.
+        """
+
+        cursor = self._connection.execute(
+            """
+            UPDATE libraries
+            SET status_detail = 'anomaly-accepted',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status_detail = 'anomaly'
+            """,
+            (library_id,),
         )
         self._connection.commit()
         return cursor.rowcount > 0

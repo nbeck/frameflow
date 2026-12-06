@@ -275,3 +275,59 @@ def test_stored_row_with_bad_slug_fails_loudly(connection: sqlite3.Connection) -
 
     with pytest.raises(ValueError, match="Invalid library ID"):
         LibraryRepository(connection).get("Bad")
+
+
+def test_reference_libraries_lists_only_reference_providers(
+    connection: sqlite3.Connection,
+) -> None:
+    repository = LibraryRepository(connection)
+    repository.add(_smiths(id="zeta"))
+    repository.add(_smiths())
+    repository.add(Library(id="attic", name="Attic", provider="local"))
+
+    assert [library.id for library in repository.reference_libraries()] == ["smiths", "zeta"]
+
+
+def test_set_status_records_outcome(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+    repository.add(_smiths(status="ok", status_detail=None, throttled_until=None))
+    until = datetime(2026, 12, 6, 13, 0, 0)
+
+    assert repository.set_status("smiths", "throttled", "rate-limited", until)
+    library = repository.get("smiths")
+    assert library is not None
+    assert (library.status, library.status_detail, library.throttled_until) == (
+        "throttled",
+        "rate-limited",
+        until,
+    )
+
+    assert repository.set_status("smiths", "ok")
+    library = repository.get("smiths")
+    assert library is not None
+    assert (library.status, library.status_detail, library.throttled_until) == ("ok", None, None)
+    assert library.link_token_enc == "AQ==synthetic-ciphertext"  # noqa: S105 - synthetic
+
+
+def test_set_status_unknown_library_returns_false(connection: sqlite3.Connection) -> None:
+    assert not LibraryRepository(connection).set_status("nobody", "ok")
+
+
+@pytest.mark.parametrize(
+    ("detail", "accepted"),
+    [("anomaly", True), ("anomaly-accepted", False), (None, False), ("resolve failed", False)],
+)
+def test_accept_sync_only_accepts_held_anomaly(
+    connection: sqlite3.Connection, detail: str | None, accepted: bool
+) -> None:
+    repository = LibraryRepository(connection)
+    repository.add(_smiths(status_detail=detail))
+
+    assert repository.accept_sync("smiths") is accepted
+    library = repository.get("smiths")
+    assert library is not None
+    assert library.status_detail == ("anomaly-accepted" if accepted else detail)
+
+
+def test_accept_sync_unknown_library_returns_false(connection: sqlite3.Connection) -> None:
+    assert not LibraryRepository(connection).accept_sync("nobody")

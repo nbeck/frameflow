@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -75,6 +76,18 @@ class ReferenceSource:
 
 
 PhotoSource = LocalSource | ReferenceSource
+
+
+def reference_photo_id(provider: str, library_id: str, provider_asset_id: str) -> str:
+    """Return the Photo.id of a reference photo (ADR-0013, rule 2).
+
+    The ID is "<provider>-<sha256 hex of "<provider>\n<library_id>\n<provider_asset_id>">":
+    fixed length, only [a-z0-9-], scoped to the library, and free of the raw asset ID, which
+    can contain "/" and "+".
+    """
+
+    digest = hashlib.sha256(f"{provider}\n{library_id}\n{provider_asset_id}".encode()).hexdigest()
+    return f"{provider}-{digest}"
 
 
 def split_photo_id(photo_id: str) -> tuple[str | None, str]:

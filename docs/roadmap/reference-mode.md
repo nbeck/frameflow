@@ -49,10 +49,13 @@ Albums (OS 27 share links) on their displays, without storing originals:
 | RM2 | Library-scoped reads and per-library cache paths | M | Local photos served from `default/` | RM1 |
 | RM3 | CloudKit share-link provider (offline) | L | Adapter and contract tests, unused at runtime | RM1 |
 | RM4 | Operator CLI, link encryption, database display tokens | M | Nate can add a family and a display | RM1, RM2 |
-| RM5 | Reference sync worker | M | Reference libraries fill with metadata rows | RM3, RM4 |
+| RM5 | Reference sync worker, split into RM5a–RM5c (see RM5) | — | Reference libraries fill with metadata rows | RM3, RM4 |
+| RM5a | Reference sync storage | M | Schema v8; no behavior change | RM4 |
+| RM5b | Reference synchronizer and `accept-sync` | M | Synchronizer and CLI, unused at runtime | RM3, RM5a |
+| RM5c | Reference sync worker | L | Reference libraries fill with metadata rows | RM5b |
 | RM6 | Cache-backed serving path | L | A family's display shows their photos | RM2, RM5 |
 | RM7 | Hardening: budgets, revoke purge, degraded mode | M | Polite, bounded and self-cleaning in production | RM6 |
-| RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v8; no behavior change | RM7 |
+| RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v9; no behavior change | RM7 |
 
 ## RM1: Schema v7 and the library model
 
@@ -267,6 +270,34 @@ Plus:
 
 ## RM5: Reference sync worker
 
+RM5 is built as three pull requests under issue #143 (Nate, 2026-12-06), because the whole
+milestone was over the L band:
+
+- **RM5a, storage.** Schema v8 adds `photos.rendition_checksum` and `photos.change_tag`,
+  the change signals compared on each sync. `reference_photo_id()` builds the
+  `ck-<sha256>` ID. `PhotoRepository` gains `reference_rows` and `apply_reference_changes`
+  (one transaction per listing, guarded on the library's link). `LibraryRepository` gains
+  `reference_libraries`, `set_status` and `accept_sync`. Reference rows store the photo's
+  date (taken, else added) in `modified_at`. No behavior change; the v7 to v8 step backs up
+  to `<db>.v7.bak`.
+- **RM5b, synchronizer.** `services/reference_synchronizer.py` with every ADR-0013 rule and
+  the anomaly guard, and the `library accept-sync <slug>` CLI. Nothing calls it at runtime.
+- **RM5c, worker.** The polling worker, lifespan wiring and `/status` counts. This is the
+  first PR that calls Apple from production. If it runs over the L band, the `/status`
+  counts move to a small RM5d.
+
+Decisions for the split (Nate, 2026-12-06):
+
+- `FRAMEFLOW_REFERENCE_SYNC_ENABLED`, default `false`. The worker starts only when it is
+  `true` and `FRAMEFLOW_LINK_KEY` is set (RM5c).
+- The anomaly guard has no minimum library size.
+- `Throttled` also marks the library `throttled` with `throttled_until`, so `/status` shows
+  it. The pause itself stays in memory until RM7.
+- Incremental polls use the stored sync token, and each library gets one full re-list a day,
+  which is how removals missed by an incremental poll are found.
+- Skipped-photo counts (undecodable or unsupported assets) are kept in memory, not stored.
+- `accept-sync` takes effect at the library's next scheduled poll, not at once.
+
 **Scope**
 
 - A scheduler that polls each reference library on its own timer:
@@ -440,13 +471,14 @@ These match ADR-0014's out-of-scope list. Any of them needs a new ADR, or an ame
   production for a while. It is a single-purpose PR, and it should not be combined with
   feature work.
 - **Migration it needs.**
-  - Schema v8, one new step in `_STEPS`. The usual `<db>.v7.bak` backup runs first.
+  - Schema v9 (v8 is RM5a's change-detection columns), one new step in `_STEPS`. The usual
+    `<db>.v8.bak` backup runs first.
   - `ALTER TABLE photos RENAME COLUMN content_hash TO photo_key`. SQLite (3.25 or later)
     updates the foreign key in `photo_history` to match, and PostgreSQL accepts the same
     statement.
   - Rename the unique index to match, and update `SCHEMA_SQL`, every repository query, the
     domain mapping, `CLAUDE.md`, ADR-0012's and ADR-0013's column names (as pointers), and
     `docs/operations.md`.
-  - Tests: the fresh-vs-migrated schema test for v8; every photo ID and history row survives
+  - Tests: the fresh-vs-migrated schema test for v9; every photo ID and history row survives
     the migration; `PRAGMA foreign_key_list(photo_history)` names `photo_key`.
 - **Size:** M (mostly mechanical, but it touches every photo query).

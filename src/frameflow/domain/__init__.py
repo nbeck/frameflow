@@ -11,6 +11,7 @@ from .models import (
     PhotoSource,
     ReferenceSource,
     is_valid_library_id,
+    reference_photo_id,
     split_photo_id,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "PhotoSource",
     "ReferenceSource",
     "is_valid_library_id",
+    "reference_photo_id",
     "split_photo_id",
 ]

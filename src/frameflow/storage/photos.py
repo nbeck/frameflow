@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
-from frameflow.domain import LocalSource, Photo, PhotoSource, ReferenceSource, split_photo_id
+from frameflow.domain import (
+    LocalSource,
+    Photo,
+    PhotoSource,
+    ReferenceSource,
+    reference_photo_id,
+    split_photo_id,
+)
 
 _PHOTO_COLUMNS = """
     library_id,
@@ -35,6 +44,66 @@ class PhotoConflictError(Exception):
         self.source_path = source_path
 
 
+@dataclass(frozen=True)
+class ReferenceRow:
+    """A stored reference row, as reference sync needs it to diff a listing (ADR-0013).
+
+    provider_asset_id is left out of repr: logs never include raw provider asset IDs.
+    """
+
+    photo_id: str
+    provider_asset_id: str = field(repr=False)
+    available: bool
+    rendition_checksum: str | None
+    change_tag: str | None
+    has_history: bool
+
+
+@dataclass(frozen=True)
+class ReferencePhotoValues:
+    """One listed reference asset, as stored by apply_reference_changes.
+
+    width and height are the original's pixels; file_size is the rendition's size.
+    modified_at is the photo's date (taken, else added); None keeps the stored value, or uses
+    the first-seen time for a new row.
+    """
+
+    provider_asset_id: str = field(repr=False)
+    file_size: int
+    width: int
+    height: int
+    image_format: str
+    modified_at: datetime | None
+    rendition_checksum: str
+    change_tag: str
+
+
+class ReferenceApplyOutcome(Enum):
+    """Whether apply_reference_changes wrote anything."""
+
+    APPLIED = "applied"
+    LIBRARY_GONE = "library_gone"  # removed, or not a reference library: nothing written
+    LINK_CHANGED = "link_changed"  # set-link ran during the poll: nothing written
+
+
+@dataclass(frozen=True)
+class ReferenceApplyResult:
+    """What apply_reference_changes did.
+
+    stale_photo_ids are the photos whose cached display JPEG must be deleted: removed rows and
+    rows whose rendition checksum or change tag changed. The caller deletes the files after
+    the commit.
+    """
+
+    outcome: ReferenceApplyOutcome
+    inserted: int = 0
+    updated: int = 0
+    reappeared: int = 0
+    removed_kept: int = 0
+    removed_deleted: int = 0
+    stale_photo_ids: tuple[str, ...] = ()
+
+
 class PhotoRepository:
     """Repository for storing and retrieving photos."""
 
@@ -58,7 +127,7 @@ class PhotoRepository:
 
         Raises PhotoConflictError if the write still violates a constraint. Nothing is
         written in that case. Only local photos are stored here; a reference photo raises
-        ValueError (reference sync is RM5).
+        ValueError (reference rows are written by apply_reference_changes).
         """
 
         source_path = photo.source_path
@@ -136,6 +205,203 @@ class PhotoRepository:
             raise PhotoConflictError(source_path, exc) from exc
 
         self._connection.commit()
+
+    def reference_rows(self, library_id: str) -> list[ReferenceRow]:
+        """Return the library's stored reference rows, available or not, ordered by ID."""
+
+        rows = self._connection.execute(
+            """
+            SELECT
+                content_hash,
+                provider_asset_id,
+                available,
+                rendition_checksum,
+                change_tag,
+                EXISTS (SELECT 1 FROM photo_history WHERE photo_id = photos.content_hash)
+            FROM photos
+            WHERE library_id = ? AND provider_asset_id IS NOT NULL
+            ORDER BY content_hash
+            """,
+            (library_id,),
+        ).fetchall()
+
+        return [
+            ReferenceRow(
+                photo_id=str(row[0]),
+                provider_asset_id=str(row[1]),
+                available=bool(row[2]),
+                rendition_checksum=None if row[3] is None else str(row[3]),
+                change_tag=None if row[4] is None else str(row[4]),
+                has_history=bool(row[5]),
+            )
+            for row in rows
+        ]
+
+    def apply_reference_changes(
+        self,
+        library_id: str,
+        expected_link_token_enc: str | None,
+        present: list[ReferencePhotoValues],
+        removed_asset_ids: set[str],
+        provider_state: str | None,
+        synced_at: datetime,
+    ) -> ReferenceApplyResult:
+        """Apply one listing to a reference library in one BEGIN IMMEDIATE transaction.
+
+        Rows are matched by (library_id, provider_asset_id) (ADR-0013, rule 4):
+
+        - A present asset with no row is inserted with ID reference_photo_id(...), available.
+        - A present asset with a row is updated and made available again if it was not. If
+          its rendition checksum or change tag changed, its ID is returned as stale.
+        - A removed asset's available row is set unavailable if it has display history, and
+          deleted otherwise (rule 5). Its ID is returned as stale. An asset that is also
+          present, an unknown asset and an already unavailable row are left alone.
+
+        The library's sync record is written in the same transaction: provider_state,
+        last_synced_at, status ok, status_detail and throttled_until cleared.
+
+        First, inside the transaction, the library must still be a reference library with
+        expected_link_token_enc as its link; otherwise nothing is written and the outcome
+        says why. Any error, such as an IntegrityError, rolls back and is raised.
+        """
+
+        connection = self._connection
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            library = connection.execute(
+                "SELECT provider, link_token_enc FROM libraries"
+                " WHERE id = ? AND provider != 'local'",
+                (library_id,),
+            ).fetchone()
+            if library is None:
+                connection.rollback()
+                return ReferenceApplyResult(ReferenceApplyOutcome.LIBRARY_GONE)
+            if library[1] != expected_link_token_enc:
+                connection.rollback()
+                return ReferenceApplyResult(ReferenceApplyOutcome.LINK_CHANGED)
+            provider = str(library[0])
+
+            stored = {row.provider_asset_id: row for row in self.reference_rows(library_id)}
+            inserted = updated = reappeared = removed_kept = removed_deleted = 0
+            stale: list[str] = []
+
+            for values in present:
+                row = stored.get(values.provider_asset_id)
+                modified_at = _format_datetime(values.modified_at)
+                if row is None:
+                    connection.execute(
+                        """
+                        INSERT INTO photos (
+                            library_id,
+                            source_path,
+                            content_hash,
+                            file_size,
+                            width,
+                            height,
+                            image_format,
+                            modified_at,
+                            available,
+                            provider_asset_id,
+                            rendition_checksum,
+                            change_tag
+                        )
+                        VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        """,
+                        (
+                            library_id,
+                            reference_photo_id(provider, library_id, values.provider_asset_id),
+                            values.file_size,
+                            values.width,
+                            values.height,
+                            values.image_format,
+                            modified_at or synced_at.isoformat(),
+                            values.provider_asset_id,
+                            values.rendition_checksum,
+                            values.change_tag,
+                        ),
+                    )
+                    inserted += 1
+                    continue
+
+                connection.execute(
+                    """
+                    UPDATE photos
+                    SET
+                        file_size = ?,
+                        width = ?,
+                        height = ?,
+                        image_format = ?,
+                        modified_at = COALESCE(?, modified_at),
+                        rendition_checksum = ?,
+                        change_tag = ?,
+                        available = 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE content_hash = ?
+                    """,
+                    (
+                        values.file_size,
+                        values.width,
+                        values.height,
+                        values.image_format,
+                        modified_at,
+                        values.rendition_checksum,
+                        values.change_tag,
+                        row.photo_id,
+                    ),
+                )
+                updated += 1
+                if not row.available:
+                    reappeared += 1
+                if (row.rendition_checksum, row.change_tag) != (
+                    values.rendition_checksum,
+                    values.change_tag,
+                ):
+                    stale.append(row.photo_id)
+
+            present_ids = {values.provider_asset_id for values in present}
+            for asset_id in sorted(removed_asset_ids - present_ids):
+                row = stored.get(asset_id)
+                if row is None or not row.available:
+                    continue
+                if row.has_history:
+                    connection.execute(
+                        "UPDATE photos SET available = 0, updated_at = CURRENT_TIMESTAMP"
+                        " WHERE content_hash = ?",
+                        (row.photo_id,),
+                    )
+                    removed_kept += 1
+                else:
+                    connection.execute("DELETE FROM photos WHERE content_hash = ?", (row.photo_id,))
+                    removed_deleted += 1
+                stale.append(row.photo_id)
+
+            connection.execute(
+                """
+                UPDATE libraries
+                SET provider_state = ?,
+                    last_synced_at = ?,
+                    status = 'ok',
+                    status_detail = NULL,
+                    throttled_until = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (provider_state, synced_at.isoformat(), library_id),
+            )
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+
+        return ReferenceApplyResult(
+            outcome=ReferenceApplyOutcome.APPLIED,
+            inserted=inserted,
+            updated=updated,
+            reappeared=reappeared,
+            removed_kept=removed_kept,
+            removed_deleted=removed_deleted,
+            stale_photo_ids=tuple(stale),
+        )
 
     def get_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         """Return a photo in a library by its canonical domain ID (stored as content_hash).
@@ -220,6 +486,10 @@ class PhotoRepository:
         assert row is not None
 
         return int(row[0])
+
+
+def _format_datetime(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
 
 
 def _row_to_photo(row: sqlite3.Row | tuple[object, ...]) -> Photo:

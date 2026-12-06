@@ -4,7 +4,14 @@ from .database import DatabaseUnavailableError, initialize_database, open_existi
 from .displays import DisplayExistsError, DisplayRepository, DisplayRow, NoSuchLibraryError
 from .libraries import LibraryExistsError, LibraryLimitError, LibraryRepository, RemovalCounts
 from .migrations import get_schema_version, set_schema_version
-from .photos import PhotoConflictError, PhotoRepository
+from .photos import (
+    PhotoConflictError,
+    PhotoRepository,
+    ReferenceApplyOutcome,
+    ReferenceApplyResult,
+    ReferencePhotoValues,
+    ReferenceRow,
+)
 from .schema import DEFAULT_LIBRARY_ID
 
 __all__ = [
@@ -19,6 +26,10 @@ __all__ = [
     "NoSuchLibraryError",
     "PhotoConflictError",
     "PhotoRepository",
+    "ReferenceApplyOutcome",
+    "ReferenceApplyResult",
+    "ReferencePhotoValues",
+    "ReferenceRow",
     "RemovalCounts",
     "get_schema_version",
     "initialize_database",
