@@ -33,3 +33,4 @@ This documentation is the source of truth for the project before application cod
 - [Milestone 3: Rotation engine](roadmap/milestone-3-rotation-engine.md)
 - [Milestone 4: DAKboard delivery](roadmap/milestone-4-dakboard-delivery.md)
 - [Milestone 5: Operations and hardening](roadmap/milestone-5-operations-hardening.md)
+- [Reference mode: iCloud Shared Albums (proposed)](roadmap/reference-mode.md)
