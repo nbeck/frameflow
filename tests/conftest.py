@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared pytest configuration for FrameFlow tests."""
 
-from collections.abc import Callable, Iterator
+import json
+import socket
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from PIL import Image
 
 from frameflow.api.dependencies import get_auth_config, get_settings
 from frameflow.metadata import register_image_formats
+from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
+
+CLOUDKIT_FIXTURES = Path(__file__).parent / "fixtures" / "cloudkit"
 
 
 @pytest.fixture(autouse=True)
@@ -77,3 +84,81 @@ def make_data_truncated_heic() -> HeicFactory:
         return path
 
     return factory
+
+
+# --- CloudKit reference provider (RM3) ------------------------------------------------
+
+
+def ck_fixture(name: str) -> dict[str, Any]:
+    """Load one synthetic CloudKit fixture (tests/fixtures/cloudkit/<name>.json)."""
+
+    data: dict[str, Any] = json.loads((CLOUDKIT_FIXTURES / f"{name}.json").read_text())
+    return data
+
+
+def ck_response(
+    name_or_body: str | Mapping[str, Any],
+    status: int = 200,
+    headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
+    """An HttpResponse whose body is a fixture (by name) or the given JSON object."""
+
+    body = ck_fixture(name_or_body) if isinstance(name_or_body, str) else name_or_body
+    return HttpResponse(status=status, headers=dict(headers or {}), body=json.dumps(body).encode())
+
+
+class FakeTransport:
+    """An ordered script of (method, path suffix, response or exception).
+
+    Records every request. An unscripted request fails the test; a scripted response left
+    unused fails it at teardown (see the fake_transport fixture).
+    """
+
+    def __init__(self) -> None:
+        self.script: list[tuple[str, str, HttpResponse | BaseException]] = []
+        self.requests: list[HttpRequest] = []
+
+    def add(self, method: str, path_suffix: str, response: HttpResponse | BaseException) -> None:
+        self.script.append((method, path_suffix, response))
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        self.requests.append(request)
+        path = urlsplit(request.url).path
+        if not self.script:
+            pytest.fail(f"unscripted request: {request.method} {path}")
+        method, suffix, response = self.script.pop(0)
+        assert request.method == method, f"expected {method}, got {request.method}"
+        assert path.endswith(suffix), f"expected a path ending {suffix}, got {path}"
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    def bodies(self) -> list[dict[str, Any]]:
+        """The JSON bodies sent, in order."""
+
+        return [json.loads(r.body or b"null") for r in self.requests]
+
+    def paths(self) -> list[str]:
+        return [urlsplit(r.url).path for r in self.requests]
+
+
+@pytest.fixture
+def fake_transport() -> Iterator[FakeTransport]:
+    """A FakeTransport that must be used up by the end of the test."""
+
+    transport = FakeTransport()
+    yield transport
+    unused = [(method, suffix) for method, suffix, _ in transport.script]
+    assert not unused, f"scripted responses left unused: {unused}"
+
+
+@pytest.fixture
+def cloudkit_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any real network use fail loudly: the default transport and socket connects."""
+
+    def blocked(*_args: object, **_kwargs: object) -> Any:
+        raise RuntimeError("network blocked in tests")
+
+    monkeypatch.setattr(UrllibTransport, "__call__", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)

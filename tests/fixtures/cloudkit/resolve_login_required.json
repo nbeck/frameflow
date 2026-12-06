@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "anonymousPublicAccess": {
+        "token": "ANONTOKENSYNTH0001",
+        "databasePartition": "https://p00-ckdatabasews.icloud.com:443",
+        "tokenTTL": 1200000
+      },
+      "requireAppleLogin": true,
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "share": {
+        "recordName": "synth-share",
+        "fields": {
+          "cloudkit.title": {"value": "SYNTH album", "type": "STRING"}
+        }
+      }
+    }
+  ]
+}

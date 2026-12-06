@@ -116,3 +116,52 @@ def test_configure_logging_attaches_redaction_to_uvicorn_access_once() -> None:
         f for f in access_logger.filters if isinstance(f, frameflow_logging.RedactTokenFilter)
     ]
     assert len(filters) == 1
+
+
+SECRET = "LINKTOKENSYNTH-0123456789abcdef"  # noqa: S105 - synthetic
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"bad key {SECRET} here", "bad key <redacted> here"),
+        ("bad key LINKTOKENSYNTH%2B01 here", "bad key <redacted> here"),
+        ("bad key LINKTOKENSYNTH+01 here", "bad key <redacted> here"),
+        (f"see https://x.icloud.com/a?k={SECRET}&t=1 now", "see <redacted-url> now"),
+        ("get https://cvws.icloud-content.com/B/SIGNED/${f} now", "get <redacted-url> now"),
+        ("plain https://x.icloud.com/a/b stays", "plain https://x.icloud.com/a/b stays"),
+        (
+            "x.icloud.com/a?publicAccessAuthToken=abc&b=1",
+            "x.icloud.com/a?publicAccessAuthToken=REDACTED&b=1",
+        ),
+        ("/a?sharing_url_key=abc", "/a?sharing_url_key=REDACTED"),
+        ("/a?token=abc", "/a?token=REDACTED"),
+        ("short abc stays", "short abc stays"),
+    ],
+    ids=[
+        "known secret",
+        "percent-encoded",
+        "plus-encoded",
+        "URL with query",
+        "signed URL template",
+        "URL without query",
+        "auth token param",
+        "share key param",
+        "token param",
+        "short secret ignored",
+    ],
+)
+def test_redact_secrets(text: str, expected: str) -> None:
+    secrets = [SECRET, "LINKTOKENSYNTH+01", "abc", None]
+
+    assert frameflow_logging.redact_secrets(text, secrets) == expected
+
+
+@pytest.mark.unit
+def test_redact_secrets_handles_a_secret_inside_a_url() -> None:
+    text = f"https://x.icloud.com/?sharing_url_key={SECRET}&publicAccessAuthToken=ANONTOKENSYNTH01"
+
+    redacted = frameflow_logging.redact_secrets(text, [SECRET, "ANONTOKENSYNTH01"])
+
+    assert "SYNTH" not in redacted

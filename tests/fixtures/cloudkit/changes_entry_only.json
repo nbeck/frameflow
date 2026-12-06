@@ -1,0 +1,23 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "00000000-0000-4000-8000-000000000001",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e1b",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0001+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586563200000, "type": "TIMESTAMP"},
+            "orientation": {"value": 3, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "assetDate": {"value": 1595116800000, "type": "TIMESTAMP"}
+          }
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-3",
+      "moreComing": false
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "SynthMaster0010+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-10",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0010+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578700800000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0010-Original", "size": 100010, "referenceChecksum": "SYNTHREF-0010-Original", "wrappingKey": "SYNTHWRAP-0010-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0010-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0010-JPEGMed", "size": 100010, "referenceChecksum": "SYNTHREF-0010-JPEGMed", "wrappingKey": "SYNTHWRAP-0010-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0010-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0010-JPEGLarge", "size": 100010, "referenceChecksum": "SYNTHREF-0010-JPEGLarge", "wrappingKey": "SYNTHWRAP-0010-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0010-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-00000000000a",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e10",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0010+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1587340800000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-2",
+      "moreComing": false
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "serverErrorCode": "THROTTLED",
+  "retryAfter": 120,
+  "reason": "synthetic"
+}

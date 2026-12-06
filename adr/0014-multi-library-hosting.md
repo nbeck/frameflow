@@ -252,7 +252,9 @@ owner notice says it.
 
 ### Out of scope for v1
 
-- **Videos and Live Photos.** Sync skips them, and they are counted in `/status`.
+- **Videos and the video part of Live Photos.** Sync skips them, and they are counted in
+  `/status`. A Live Photo's still image is shown as a normal photo. iPhones take Live Photos
+  by default, so skipping them would drop most of an album (decided by Nate, 2026-12-06).
 - **Legacy "Public Website" albums.** The provider interface allows them; no adapter is
   built yet.
 - **Per-family admin.** No logins, no self-service, no family-facing UI.

@@ -1,0 +1,9 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "serverErrorCode": "ZONE_NOT_FOUND",
+      "reason": "synthetic"
+    }
+  ]
+}
