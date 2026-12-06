@@ -75,6 +75,6 @@ def test_sync_marks_deleted_photos_unavailable(tmp_path: Path) -> None:
 
         repo = PhotoRepository(database)
         assert repo.count() == 1
-        assert repo.list_all() == []
+        assert repo.list_all("default") == []
     finally:
         database.close()

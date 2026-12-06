@@ -39,9 +39,11 @@ class PhotoSynchronizer:
         self,
         repository: PhotoRepository,
         extractor: MetadataExtractor,
+        library_id: str,
     ) -> None:
         self._repository = repository
         self._extractor = extractor
+        self._library_id = library_id
 
     def sync(self, candidates: Iterable[FileCandidate]) -> SyncResult:
         """Synchronize all discovered photo candidates.
@@ -98,8 +100,8 @@ class PhotoSynchronizer:
                     exc_info=True,
                 )
 
-        missing_paths = set(self._repository.list_paths()) - current_paths
-        self._repository.mark_unavailable(missing_paths)
+        missing_paths = self._repository.list_paths(self._library_id) - current_paths
+        self._repository.mark_unavailable(self._library_id, missing_paths)
         if missing_paths:
             _logger.warning("Marked %d photo(s) as unavailable", len(missing_paths))
 

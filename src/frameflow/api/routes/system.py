@@ -26,6 +26,7 @@ from frameflow.infrastructure.logging import get_logger
 from frameflow.providers.local import SUPPORTED_IMAGE_EXTENSIONS
 from frameflow.scanning import ScanScheduler, SyncAlreadyRunningError, SyncState
 from frameflow.services import PhotoService
+from frameflow.storage import DEFAULT_LIBRARY_ID
 
 _logger = get_logger("frameflow.api")
 
@@ -43,7 +44,7 @@ def status(
 
     library_path = settings.photo_library
     library_exists = Path(library_path).is_dir()
-    photos = photo_service.list_photos()
+    photos = photo_service.list_photos(DEFAULT_LIBRARY_ID)
     photo_ids = {photo.id for photo in photos}
 
     return StatusResponse(
@@ -67,7 +68,7 @@ def status(
         display_failures=[
             DisplayFailureSummary(
                 photo_id=failure.photo_id,
-                source_path=str(failure.source_path),
+                source_path=str(failure.source_path) if failure.source_path else None,
                 error=failure.error,
             )
             for failure in display_failures.snapshot()

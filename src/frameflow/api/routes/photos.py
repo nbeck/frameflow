@@ -2,7 +2,6 @@
 
 import io
 import mimetypes
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +13,7 @@ from frameflow.api.schemas import PhotoSummary
 from frameflow.infrastructure.logging import get_logger
 from frameflow.metadata import register_image_formats
 from frameflow.services import PhotoService
+from frameflow.storage import DEFAULT_LIBRARY_ID
 
 register_image_formats()
 
@@ -29,8 +29,11 @@ def list_photos(
     """Return metadata for all known photos."""
 
     return [
-        PhotoSummary(id=photo.id, source_path=str(photo.source_path))
-        for photo in photo_service.list_photos()
+        PhotoSummary(
+            id=photo.id,
+            source_path=str(photo.source_path) if photo.source_path else None,
+        )
+        for photo in photo_service.list_photos(DEFAULT_LIBRARY_ID)
     ]
 
 
@@ -50,11 +53,15 @@ def photo_thumbnail(
 ) -> Response:
     """Return a thumbnail for the given photo."""
 
-    photo = photo_service.get_photo_by_id(photo_id)
+    photo = photo_service.get_photo_by_id(DEFAULT_LIBRARY_ID, photo_id)
     if photo is None:
         raise HTTPException(status_code=404, detail="Photo not found.")
 
-    path = Path(photo.source_path).resolve()
+    # Thumbnails are made from originals; a reference photo has none.
+    if photo.source_path is None:
+        raise HTTPException(status_code=404, detail="Photo file not found.")
+
+    path = photo.source_path.resolve()
     if not path.exists() or not path.is_file():
         raise HTTPException(status_code=404, detail="Photo file not found.")
 
@@ -98,11 +105,15 @@ def next_photo(
     if not client_id.strip():
         raise HTTPException(status_code=422, detail="client_id must not be blank.")
 
-    photo = photo_service.get_next_photo(client_id)
+    photo = photo_service.get_next_photo(DEFAULT_LIBRARY_ID, client_id)
     if photo is None:
         raise HTTPException(status_code=404, detail="No photos available.")
 
-    path = Path(photo.source_path).resolve()
+    # This route serves originals; a reference photo has none.
+    if photo.source_path is None:
+        raise HTTPException(status_code=404, detail="Photo file not found.")
+
+    path = photo.source_path.resolve()
 
     if not path.exists() or not path.is_file():
         raise HTTPException(status_code=404, detail="Photo file not found.")

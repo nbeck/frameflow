@@ -24,7 +24,7 @@ from frameflow.api.dependencies import (
     get_settings,
 )
 from frameflow.config import Settings
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.services import DisplayImage
 
 pytestmark = pytest.mark.unit
@@ -48,18 +48,19 @@ class StubPhotoService:
     def __init__(self, photo: Photo | None) -> None:
         self._photo = photo
 
-    def list_photos(self) -> list[Photo]:
+    def list_photos(self, library_id: str) -> list[Photo]:
         return [self._photo] if self._photo else []
 
-    def get_photo_by_id(self, photo_id: str) -> Photo | None:
+    def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         return self._photo
 
-    def get_next_photo(self, client_id: str) -> Photo | None:
+    def get_next_photo(self, library_id: str, client_id: str) -> Photo | None:
         return self._photo
 
-    def get_next_display_image(self, client_id: str) -> DisplayImage | None:
+    def get_next_display_image(self, library_id: str, client_id: str) -> DisplayImage | None:
         if self._photo is None:
             return None
+        assert self._photo.source_path is not None
         return DisplayImage(photo=self._photo, path=self._photo.source_path)
 
 
@@ -71,7 +72,7 @@ def _photo(tmp_path: Path) -> Photo:
     return Photo(
         id="hash-1",
         library_id="default",
-        source_path=path,
+        source=LocalSource(path),
         content_hash="hash-1",
         file_size=path.stat().st_size,
         width=100,

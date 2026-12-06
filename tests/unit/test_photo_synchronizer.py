@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image
 
-from frameflow.domain import DisplayEvent
+from frameflow.domain import DisplayEvent, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.metadata import MetadataExtractor
 from frameflow.providers import FileCandidate
@@ -17,6 +17,14 @@ from frameflow.services.photo_synchronizer import MAX_SKIPPED_FILES_REPORTED, du
 from frameflow.storage import PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.unit
+
+
+def _file_name(photo: Photo) -> str:
+    """Return a local photo's file name."""
+
+    assert photo.source_path is not None
+    return photo.source_path.name
+
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
@@ -43,6 +51,7 @@ def test_photo_synchronizer_sync(tmp_path: Path) -> None:
         synchronizer = PhotoSynchronizer(
             repository=repository,
             extractor=MetadataExtractor(),
+            library_id="family",
         )
 
         result = synchronizer.sync([_make_candidate(image_path)])
@@ -64,16 +73,17 @@ def test_sync_marks_missing_photos_unavailable(tmp_path: Path) -> None:
         synchronizer = PhotoSynchronizer(
             repository=repository,
             extractor=MetadataExtractor(),
+            library_id="family",
         )
 
         synchronizer.sync([_make_candidate(image_path)])
-        assert len(repository.list_all()) == 1
+        assert len(repository.list_all("family")) == 1
 
         image_path.unlink()
         synchronizer.sync([])
 
         assert repository.count() == 1
-        assert repository.list_all() == []
+        assert repository.list_all("family") == []
     finally:
         database.close()
 
@@ -89,17 +99,18 @@ def test_sync_restores_photo_when_file_reappears(tmp_path: Path) -> None:
         synchronizer = PhotoSynchronizer(
             repository=repository,
             extractor=MetadataExtractor(),
+            library_id="family",
         )
 
         synchronizer.sync([_make_candidate(image_path)])
         image_path.unlink()
         synchronizer.sync([])
-        assert repository.list_all() == []
+        assert repository.list_all("family") == []
 
         Image.new("RGB", (100, 50)).save(image_path)
         synchronizer.sync([_make_candidate(image_path)])
 
-        assert len(repository.list_all()) == 1
+        assert len(repository.list_all("family")) == 1
     finally:
         database.close()
 
@@ -127,7 +138,9 @@ def test_sync_skips_file_that_disappears_during_extraction(tmp_path: Path) -> No
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync(candidates)
 
@@ -153,7 +166,9 @@ def test_sync_skips_file_on_permission_error(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=extractor)
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=extractor, library_id="family"
+        )
 
         result = synchronizer.sync(
             [_make_stub_candidate(good_path), _make_stub_candidate(bad_path)]
@@ -174,7 +189,9 @@ def test_sync_skips_corrupt_image(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync([_make_candidate(good_path), _make_stub_candidate(corrupt_path)])
 
@@ -191,7 +208,9 @@ def test_sync_returns_zero_when_all_files_fail(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync([_make_stub_candidate(corrupt_path)])
 
@@ -208,17 +227,21 @@ def test_sync_failed_file_is_not_marked_unavailable(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         synchronizer.sync([_make_candidate(image_path)])
-        assert len(repository.list_all()) == 1
+        assert len(repository.list_all("family")) == 1
 
         extractor = Mock()
         extractor.extract.side_effect = PermissionError("access denied")
-        failing_synchronizer = PhotoSynchronizer(repository=repository, extractor=extractor)
+        failing_synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=extractor, library_id="family"
+        )
         failing_synchronizer.sync([_make_stub_candidate(image_path)])
 
-        assert len(repository.list_all()) == 1
+        assert len(repository.list_all("family")) == 1
     finally:
         database.close()
 
@@ -232,7 +255,7 @@ def test_sync_reports_skipped_files(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         synchronizer = PhotoSynchronizer(
-            repository=PhotoRepository(database), extractor=MetadataExtractor()
+            repository=PhotoRepository(database), extractor=MetadataExtractor(), library_id="family"
         )
 
         result = synchronizer.sync([_make_candidate(good_path), _make_candidate(corrupt_path)])
@@ -253,7 +276,7 @@ def test_sync_reports_no_skips_when_all_files_succeed(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         synchronizer = PhotoSynchronizer(
-            repository=PhotoRepository(database), extractor=MetadataExtractor()
+            repository=PhotoRepository(database), extractor=MetadataExtractor(), library_id="family"
         )
 
         result = synchronizer.sync([_make_candidate(image_path)])
@@ -273,7 +296,7 @@ def test_sync_caps_reported_skipped_files_and_keeps_the_most_recent(tmp_path: Pa
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         synchronizer = PhotoSynchronizer(
-            repository=PhotoRepository(database), extractor=MetadataExtractor()
+            repository=PhotoRepository(database), extractor=MetadataExtractor(), library_id="family"
         )
 
         result = synchronizer.sync([_make_candidate(path) for path in paths])
@@ -290,13 +313,15 @@ def test_sync_ingests_heic(tmp_path: Path, make_heic: HeicFactory) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync([_make_candidate(heic_path)])
 
         assert result.processed == 1
         assert result.skipped_count == 0
-        [photo] = repository.list_all()
+        [photo] = repository.list_all("family")
         assert (photo.width, photo.height, photo.image_format) == (640, 480, "HEIF")
     finally:
         database.close()
@@ -310,7 +335,9 @@ def test_sync_skips_header_damaged_heic(
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync([_make_candidate(damaged_path)])
 
@@ -333,7 +360,9 @@ def test_sync_ingests_data_truncated_heic(
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
 
         result = synchronizer.sync([_make_candidate(truncated_path)])
 
@@ -359,11 +388,14 @@ def test_sync_keeps_photo_id_and_history_when_file_is_renamed(tmp_path: Path) ->
     try:
         repository = PhotoRepository(database)
         history = RotationHistoryRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(old_path)])
-        (photo,) = repository.list_all()
+        (photo,) = repository.list_all("family")
         history.record(
-            DisplayEvent(photo_id=photo.id, client_id="kitchen", displayed_at=datetime.now(UTC))
+            "family",
+            DisplayEvent(photo_id=photo.id, client_id="kitchen", displayed_at=datetime.now(UTC)),
         )
 
         new_path = old_path.rename(library / "2026" / "a.jpg")
@@ -371,8 +403,10 @@ def test_sync_keeps_photo_id_and_history_when_file_is_renamed(tmp_path: Path) ->
 
         assert result.processed == 1
         assert result.skipped_count == 0
-        assert [(p.id, p.source_path) for p in repository.list_all()] == [(photo.id, new_path)]
-        assert [e.photo_id for e in history.recent_for_client("kitchen")] == [photo.id]
+        assert [(p.id, p.source_path) for p in repository.list_all("family")] == [
+            (photo.id, new_path)
+        ]
+        assert [e.photo_id for e in history.recent_for_client("family", "kitchen")] == [photo.id]
     finally:
         database.close()
 
@@ -386,13 +420,15 @@ def test_sync_marks_old_photo_unavailable_when_file_is_overwritten_with_a_duplic
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
 
         copyfile(a_path, c_path)
         result = synchronizer.sync([_make_candidate(c_path), _make_candidate(a_path)])
 
-        assert [p.source_path for p in repository.list_all()] == [a_path]
+        assert [p.source_path for p in repository.list_all("family")] == [a_path]
         assert [(s.source_path, s.error) for s in result.skipped_files] == [
             (c_path, f"DuplicateContent: same content as {a_path}")
         ]
@@ -404,17 +440,18 @@ def _display_all(database: sqlite3.Connection, repository: PhotoRepository) -> d
     """Record a display event for every available photo; return {file name: photo ID}."""
 
     history = RotationHistoryRepository(database)
-    photos = {p.source_path.name: p.id for p in repository.list_all()}
+    photos = {_file_name(p): p.id for p in repository.list_all("family")}
     for photo_id in photos.values():
         history.record(
-            DisplayEvent(photo_id=photo_id, client_id="kitchen", displayed_at=datetime.now(UTC))
+            "family",
+            DisplayEvent(photo_id=photo_id, client_id="kitchen", displayed_at=datetime.now(UTC)),
         )
     return photos
 
 
 def _history_ids(database: sqlite3.Connection) -> list[str]:
     history = RotationHistoryRepository(database)
-    return sorted(event.photo_id for event in history.recent_for_client("kitchen"))
+    return sorted(event.photo_id for event in history.recent_for_client("family", "kitchen"))
 
 
 def test_sync_swaps_paths_of_two_photos(tmp_path: Path) -> None:
@@ -426,7 +463,9 @@ def test_sync_swaps_paths_of_two_photos(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
         before = _display_all(database, repository)
 
@@ -440,7 +479,7 @@ def test_sync_swaps_paths_of_two_photos(tmp_path: Path) -> None:
 
         assert result.processed == 3
         assert result.skipped_files == []
-        after = {p.source_path.name: p.id for p in repository.list_all()}
+        after = {_file_name(p): p.id for p in repository.list_all("family")}
         assert after["a.jpg"] == before["c.jpg"]
         assert after["c.jpg"] == before["a.jpg"]
         assert _history_ids(database) == sorted(before.values())
@@ -457,7 +496,9 @@ def test_sync_resolves_three_way_rename_cycle(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(p) for p in (a_path, b_path, c_path)])
         before = _display_all(database, repository)
 
@@ -470,7 +511,7 @@ def test_sync_resolves_three_way_rename_cycle(tmp_path: Path) -> None:
 
         assert result.processed == 3
         assert result.skipped_files == []
-        after = {p.source_path.name: p.id for p in repository.list_all()}
+        after = {_file_name(p): p.id for p in repository.list_all("family")}
         assert after == {
             "b.jpg": before["a.jpg"],
             "c.jpg": before["b.jpg"],
@@ -489,7 +530,9 @@ def test_sync_edit_in_place_of_displayed_photo_makes_a_new_photo(tmp_path: Path)
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(a_path)])
         old_id = _display_all(database, repository)["a.jpg"]
 
@@ -498,12 +541,12 @@ def test_sync_edit_in_place_of_displayed_photo_makes_a_new_photo(tmp_path: Path)
 
         assert result.processed == 1
         assert result.skipped_files == []
-        (photo,) = repository.list_all()
+        (photo,) = repository.list_all("family")
         assert photo.source_path == a_path
         assert photo.id != old_id
         assert photo.id == MetadataExtractor().extract(_make_candidate(a_path)).id
         assert _history_ids(database) == [old_id]
-        assert repository.get_by_id(old_id) is None
+        assert repository.get_by_id("family", old_id) is None
     finally:
         database.close()
 
@@ -515,7 +558,9 @@ def test_sync_reverting_an_edit_restores_the_original_photo_and_history(tmp_path
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(a_path)])
         old_id = _display_all(database, repository)["a.jpg"]
         _jpeg(a_path, (0, 0, 200))
@@ -525,7 +570,7 @@ def test_sync_reverting_an_edit_restores_the_original_photo_and_history(tmp_path
         result = synchronizer.sync([_make_candidate(a_path)])
 
         assert result.skipped_files == []
-        assert [(p.id, p.source_path) for p in repository.list_all()] == [(old_id, a_path)]
+        assert [(p.id, p.source_path) for p in repository.list_all("family")] == [(old_id, a_path)]
         assert _history_ids(database) == [old_id]
         assert repository.count() == 1  # the never-displayed edit was deleted
     finally:
@@ -539,19 +584,21 @@ def test_sync_reused_name_after_delete_is_a_new_photo(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(path)])
         old_id = _display_all(database, repository)["IMG_0001.jpg"]
         path.unlink()
         synchronizer.sync([])
-        assert repository.list_all() == []
+        assert repository.list_all("family") == []
 
         _jpeg(path, (0, 200, 0))
         result = synchronizer.sync([_make_candidate(path)])
         again = synchronizer.sync([_make_candidate(path)])
 
         assert result.skipped_files == again.skipped_files == []
-        (photo,) = repository.list_all()
+        (photo,) = repository.list_all("family")
         assert photo.source_path == path
         assert photo.id != old_id
         assert _history_ids(database) == [old_id]  # the new photo starts with none
@@ -563,7 +610,9 @@ def test_sync_does_not_hide_database_failures(tmp_path: Path) -> None:
     image_path = _jpeg(tmp_path / "photo.jpg", (10, 10, 10))
     repository = Mock()
     repository.upsert.side_effect = sqlite3.OperationalError("database is locked")
-    synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+    synchronizer = PhotoSynchronizer(
+        repository=repository, extractor=MetadataExtractor(), library_id="family"
+    )
 
     with pytest.raises(sqlite3.OperationalError):
         synchronizer.sync([_make_candidate(image_path)])
@@ -594,7 +643,9 @@ def test_sync_moves_photo_onto_path_held_by_stale_unavailable_row(tmp_path: Path
     database = initialize_database(tmp_path / "frameflow.db")
     try:
         repository = PhotoRepository(database)
-        synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
         synchronizer.sync([_make_candidate(a_path), _make_candidate(c_path)])
         before = _display_all(database, repository)
         copyfile(a_path, c_path)
@@ -605,8 +656,10 @@ def test_sync_moves_photo_onto_path_held_by_stale_unavailable_row(tmp_path: Path
 
         assert result.processed == 1
         assert result.skipped_files == []
-        assert [(p.id, p.source_path) for p in repository.list_all()] == [(before["a.jpg"], c_path)]
-        assert repository.list_paths() == {c_path}
+        assert [(p.id, p.source_path) for p in repository.list_all("family")] == [
+            (before["a.jpg"], c_path)
+        ]
+        assert repository.list_paths("family") == {c_path}
         assert _history_ids(database) == sorted(before.values())
     finally:
         database.close()

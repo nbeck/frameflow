@@ -21,7 +21,7 @@ from frameflow.rotation import RotationEngine
 from frameflow.scanning import ScanScheduler, SyncState
 from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
-from frameflow.storage import PhotoRepository, initialize_database
+from frameflow.storage import DEFAULT_LIBRARY_ID, PhotoRepository, initialize_database
 from frameflow.workers.sync import get_shared_scheduler as _get_shared_scheduler
 from frameflow.workers.sync import get_sync_state as _get_sync_state
 
@@ -152,6 +152,18 @@ def require_admin_token(
     if not _tokens_match(presented, auth.admin_token):
         _auth_logger.warning("auth_failed: scope=admin path=%s", request.url.path)
         raise _unauthorized()
+
+
+def get_display_library_id(
+    display_id: Annotated[str, FastAPIPath(pattern=DISPLAY_ID_PATH_PATTERN)],
+) -> str:
+    """Return the library a display rotates through (ADR-0014).
+
+    Every display maps to the default library until RM4 binds displays to libraries in the
+    displays table.
+    """
+
+    return DEFAULT_LIBRARY_ID
 
 
 def require_display_token(

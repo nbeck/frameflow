@@ -14,7 +14,7 @@ from frameflow.api.app import app
 from frameflow.api.dependencies import get_photo_service, get_settings
 from frameflow.config import Settings
 from frameflow.derivatives import DisplayImageCache
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.rotation import RotationEngine
 from frameflow.services import PhotoService
@@ -50,7 +50,7 @@ def test_app(tmp_path: Path) -> Generator[AppFixture, None, None]:
         photo = Photo(
             id=f"hash-{i}",
             library_id="default",
-            source_path=path,
+            source=LocalSource(path),
             content_hash=f"hash-{i}",
             file_size=path.stat().st_size,
             width=100,
@@ -158,8 +158,8 @@ def test_rotation_is_independent_per_client(test_app: AppFixture) -> None:
     assert response_a.status_code == 200
     assert response_b.status_code == 200
 
-    history_a = test_app.history_repository.recent_for_client("client-a")
-    history_b = test_app.history_repository.recent_for_client("client-b")
+    history_a = test_app.history_repository.recent_for_client("default", "client-a")
+    history_b = test_app.history_repository.recent_for_client("default", "client-b")
 
     assert len(history_a) == 1
     assert all(e.client_id == "client-a" for e in history_a)
@@ -178,6 +178,6 @@ def test_display_photo_returns_image(test_app: AppFixture) -> None:
 def test_display_photo_records_display_id_in_history(test_app: AppFixture) -> None:
     test_app.client.get("/displays/kitchen/photo")
 
-    history = test_app.history_repository.recent_for_client("kitchen")
+    history = test_app.history_repository.recent_for_client("default", "kitchen")
     assert len(history) == 1
     assert history[0].client_id == "kitchen"

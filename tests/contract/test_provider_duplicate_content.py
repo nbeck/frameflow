@@ -22,7 +22,7 @@ from shutil import copyfile
 import pytest
 from PIL import Image
 
-from frameflow.domain import DisplayEvent
+from frameflow.domain import DisplayEvent, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.metadata import MetadataExtractor
 from frameflow.providers import FileCandidate, FileProvider, LocalFileProvider
@@ -31,6 +31,14 @@ from frameflow.services import PhotoSynchronizer, SyncResult
 from frameflow.storage import PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.contract
+
+
+def _file_name(photo: Photo) -> str:
+    """Return a local photo's file name."""
+
+    assert photo.source_path is not None
+    return photo.source_path.name
+
 
 ProviderFactory = Callable[[Path], FileProvider]
 
@@ -81,12 +89,14 @@ def database(tmp_path: Path) -> Generator[sqlite3.Connection, None, None]:
 
 
 def _scan(provider: FileProvider, repository: PhotoRepository) -> SyncResult:
-    synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+    synchronizer = PhotoSynchronizer(
+        repository=repository, extractor=MetadataExtractor(), library_id="default"
+    )
     return PhotoScanner(provider=provider, synchronizer=synchronizer).scan()
 
 
 def _available_names(repository: PhotoRepository) -> list[str]:
-    return [photo.source_path.name for photo in repository.list_all()]
+    return [_file_name(photo) for photo in repository.list_all("default")]
 
 
 def test_provider_reports_every_duplicate_path(
@@ -143,9 +153,10 @@ def test_remaining_duplicate_takes_over_when_kept_path_is_removed(
     repository = PhotoRepository(database)
     history = RotationHistoryRepository(database)
     _scan(provider_factory(library), repository)
-    kept = next(p for p in repository.list_all() if p.source_path.name == "a.jpg")
+    kept = next(p for p in repository.list_all("default") if _file_name(p) == "a.jpg")
     history.record(
-        DisplayEvent(photo_id=kept.id, client_id="kitchen", displayed_at=datetime.now(UTC))
+        "default",
+        DisplayEvent(photo_id=kept.id, client_id="kitchen", displayed_at=datetime.now(UTC)),
     )
 
     (library / "a.jpg").unlink()
@@ -153,10 +164,12 @@ def test_remaining_duplicate_takes_over_when_kept_path_is_removed(
 
     assert _available_names(repository) == ["b-copy.jpg", "c.jpg"]
     assert result.skipped_count == 0
-    moved = repository.get_by_id(kept.id)
+    moved = repository.get_by_id("default", kept.id)
     assert moved is not None
     assert moved.source_path == library / "b-copy.jpg"
-    assert [event.photo_id for event in history.recent_for_client("kitchen")] == [kept.id]
+    assert [event.photo_id for event in history.recent_for_client("default", "kitchen")] == [
+        kept.id
+    ]
 
 
 def test_shorter_name_wins_over_copy_suffix(

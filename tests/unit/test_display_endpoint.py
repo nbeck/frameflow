@@ -10,7 +10,7 @@ from PIL import Image
 
 from frameflow.api.app import app
 from frameflow.api.dependencies import get_photo_service
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.services import DisplayImage
 
 pytestmark = pytest.mark.unit
@@ -28,7 +28,7 @@ def _photo(source_path: Path, photo_id: str = "hash-1") -> Photo:
     return Photo(
         id=photo_id,
         library_id="default",
-        source_path=source_path,
+        source=LocalSource(source_path),
         content_hash=photo_id,
         file_size=source_path.stat().st_size,
         width=100,
@@ -45,27 +45,28 @@ class StubPhotoService:
         self._photo = photo
         self.received_display_id: str | None = None
 
-    def list_photos(self) -> list[Photo]:
+    def list_photos(self, library_id: str) -> list[Photo]:
         return []
 
-    def get_photo_by_id(self, photo_id: str) -> Photo | None:
+    def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         return None
 
-    def get_next_photo(self, client_id: str) -> Photo | None:
+    def get_next_photo(self, library_id: str, client_id: str) -> Photo | None:
         raise AssertionError("the display endpoint must not serve originals")
 
-    def get_next_display_image(self, client_id: str) -> DisplayImage | None:
+    def get_next_display_image(self, library_id: str, client_id: str) -> DisplayImage | None:
         self.received_display_id = client_id
         if self._photo is None:
             return None
         # The stub serves the synthetic JPEG source as if it were the generated display JPEG.
+        assert self._photo.source_path is not None
         return DisplayImage(photo=self._photo, path=self._photo.source_path)
 
 
 class RaisingPhotoService(StubPhotoService):
     """Stub that raises on get_next_display_image."""
 
-    def get_next_display_image(self, client_id: str) -> DisplayImage | None:
+    def get_next_display_image(self, library_id: str, client_id: str) -> DisplayImage | None:
         raise RuntimeError("rotation engine exploded")
 
 

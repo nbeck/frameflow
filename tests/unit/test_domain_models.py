@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from frameflow.domain import Album, Client, DisplayEvent, Library, Photo
+from frameflow.domain import Album, Client, DisplayEvent, Library, LocalSource, Photo
 
 
 def test_library_model() -> None:
@@ -28,7 +28,7 @@ def test_photo_model() -> None:
     photo = Photo(
         id="photo-1",
         library_id="library-1",
-        source_path=Path("/photos/image.jpg"),
+        source=LocalSource(Path("/photos/image.jpg")),
         content_hash="abc123",
         file_size=12345,
         width=4032,
@@ -52,7 +52,7 @@ def test_photo_model_allows_missing_content_hash() -> None:
     photo = Photo(
         id="photo-1",
         library_id="library-1",
-        source_path=Path("/photos/image.jpg"),
+        source=LocalSource(Path("/photos/image.jpg")),
     )
 
     assert photo.content_hash is None

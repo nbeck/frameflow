@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.metadata.formats import register_image_formats
 from frameflow.providers import FileCandidate
 
@@ -29,7 +29,7 @@ class MetadataExtractor:
         return Photo(
             id=content_hash,
             library_id=candidate.library_id,
-            source_path=candidate.path,
+            source=LocalSource(candidate.path),
             content_hash=content_hash,
             file_size=candidate.size,
             width=width,

@@ -1,5 +1,5 @@
 """Rotation history persistence."""
 
-from .repository import RotationHistoryRepository
+from .repository import PhotoNotInLibraryError, RotationHistoryRepository
 
-__all__ = ["RotationHistoryRepository"]
+__all__ = ["PhotoNotInLibraryError", "RotationHistoryRepository"]

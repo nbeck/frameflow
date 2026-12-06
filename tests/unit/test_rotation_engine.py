@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from frameflow.domain import DisplayEvent, Photo
+from frameflow.domain import DisplayEvent, LocalSource, Photo
 from frameflow.rotation import RotationEngine
 
 pytestmark = pytest.mark.unit
@@ -13,7 +13,7 @@ def photo(photo_id: str) -> Photo:
     return Photo(
         id=photo_id,
         library_id="family",
-        source_path=Path(f"/photos/{photo_id}.jpg"),
+        source=LocalSource(Path(f"/photos/{photo_id}.jpg")),
     )
 
 

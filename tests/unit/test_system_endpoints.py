@@ -16,7 +16,7 @@ from frameflow.api.dependencies import (
 )
 from frameflow.config import Settings
 from frameflow.derivatives import DisplayFailures
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.scanning import SyncAlreadyRunningError, SyncState
 from frameflow.services import SkippedFile
 
@@ -27,13 +27,13 @@ class StubPhotoService:
     def __init__(self, photos: list[Photo] | None = None) -> None:
         self._photos = photos or []
 
-    def list_photos(self) -> list[Photo]:
+    def list_photos(self, library_id: str) -> list[Photo]:
         return self._photos
 
-    def get_photo_by_id(self, photo_id: str) -> Photo | None:
+    def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         return None
 
-    def get_next_photo(self, client_id: str) -> Photo | None:
+    def get_next_photo(self, library_id: str, client_id: str) -> Photo | None:
         return None
 
 
@@ -66,7 +66,7 @@ def _make_photo(tmp_path: Path, n: int) -> Photo:
     return Photo(
         id=f"hash-{n}",
         library_id="default",
-        source_path=path,
+        source=LocalSource(path),
         content_hash=f"hash-{n}",
         file_size=4,
         width=100,
