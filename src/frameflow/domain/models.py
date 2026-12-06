@@ -56,12 +56,51 @@ class Album:
 
 
 @dataclass(frozen=True)
+class LocalSource:
+    """A photo whose original is a file FrameFlow can read (ADR-0012)."""
+
+    path: Path
+
+
+@dataclass(frozen=True)
+class ReferenceSource:
+    """A photo that lives at a provider and has no local original (ADR-0013).
+
+    provider_asset_id is left out of repr: logs never include raw provider asset IDs
+    (ADR-0014).
+    """
+
+    provider: str
+    provider_asset_id: str = field(repr=False)
+
+
+PhotoSource = LocalSource | ReferenceSource
+
+
+def split_photo_id(photo_id: str) -> tuple[str | None, str]:
+    """Split a Photo.id into (provider prefix, body).
+
+    A reference ID is "<provider>-<sha256 hex>" (ADR-0013), so "ck-3f9a..." gives
+    ("ck", "3f9a..."). A local ID is a bare SHA-256 hex digest with no "-", so it gives
+    (None, the whole ID).
+    """
+
+    provider, separator, body = photo_id.partition("-")
+    if not separator:
+        return None, photo_id
+    return provider, body
+
+
+@dataclass(frozen=True)
 class Photo:
-    """A photo known to FrameFlow."""
+    """A photo known to FrameFlow.
+
+    source says where the photo lives: a local file or a provider reference (ADR-0013).
+    """
 
     id: str
     library_id: str
-    source_path: Path
+    source: PhotoSource
 
     content_hash: str | None = None
     file_size: int = 0
@@ -69,6 +108,12 @@ class Photo:
     height: int = 0
     image_format: str = ""
     modified_at: datetime | None = None
+
+    @property
+    def source_path(self) -> Path | None:
+        """The original file's path for a local photo; None for a reference photo."""
+
+        return self.source.path if isinstance(self.source, LocalSource) else None
 
 
 @dataclass(frozen=True)

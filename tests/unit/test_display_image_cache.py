@@ -9,7 +9,7 @@ from PIL import Image
 
 from frameflow.derivatives import DisplayFailures, DisplayImageCache, DisplayImageError
 from frameflow.derivatives import display as display_module
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.metadata import register_image_formats
 
 pytestmark = pytest.mark.unit
@@ -25,7 +25,7 @@ XMP_ORIENTATION_6 = (
 
 
 def _photo(path: Path, photo_id: str = "ab" * 32) -> Photo:
-    return Photo(id=photo_id, library_id="default", source_path=path, content_hash=photo_id)
+    return Photo(id=photo_id, library_id="default", source=LocalSource(path), content_hash=photo_id)
 
 
 def _marked(size: tuple[int, int]) -> Image.Image:

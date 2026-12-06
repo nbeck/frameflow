@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from frameflow.derivatives import DisplayFailures, DisplayImageCache
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.rotation import RotationEngine
 from frameflow.services import PhotoService
@@ -38,7 +38,7 @@ def test_photo_service_returns_and_records_next_photo(tmp_path: Path) -> None:
         photo = Photo(
             id="hash-1",
             library_id="default",
-            source_path=photo_path,
+            source=LocalSource(photo_path),
             content_hash="hash-1",
             file_size=123,
             width=100,
@@ -48,11 +48,11 @@ def test_photo_service_returns_and_records_next_photo(tmp_path: Path) -> None:
         )
         photo_repository.upsert(photo)
 
-        selected = service.get_next_photo("kitchen-dakboard")
+        selected = service.get_next_photo("default", "kitchen-dakboard")
 
         assert selected == photo
 
-        history = history_repository.recent_for_client("kitchen-dakboard")
+        history = history_repository.recent_for_client("default", "kitchen-dakboard")
 
         assert len(history) == 1
         assert history[0].photo_id == "hash-1"
@@ -79,7 +79,7 @@ def test_photo_service_maintains_independent_history_per_client(tmp_path: Path) 
                 Photo(
                     id=f"hash-{i}",
                     library_id="default",
-                    source_path=photo_path,
+                    source=LocalSource(photo_path),
                     content_hash=f"hash-{i}",
                     file_size=123,
                     width=100,
@@ -89,11 +89,11 @@ def test_photo_service_maintains_independent_history_per_client(tmp_path: Path) 
                 )
             )
 
-        service.get_next_photo("client-a")
-        service.get_next_photo("client-b")
+        service.get_next_photo("default", "client-a")
+        service.get_next_photo("default", "client-b")
 
-        history_a = history_repository.recent_for_client("client-a")
-        history_b = history_repository.recent_for_client("client-b")
+        history_a = history_repository.recent_for_client("default", "client-a")
+        history_b = history_repository.recent_for_client("default", "client-b")
 
         assert len(history_a) == 1
         assert all(e.client_id == "client-a" for e in history_a)
@@ -112,7 +112,7 @@ def test_photo_service_returns_none_when_no_photos(tmp_path: Path) -> None:
             selection_service=PhotoSelectionService(RotationEngine()),
         )
 
-        assert service.get_next_photo("kitchen-dakboard") is None
+        assert service.get_next_photo("default", "kitchen-dakboard") is None
     finally:
         database.close()
 
@@ -132,7 +132,7 @@ def test_get_next_photo_returns_none_when_source_file_missing(tmp_path: Path) ->
         photo = Photo(
             id="hash-gone",
             library_id="default",
-            source_path=missing_path,
+            source=LocalSource(missing_path),
             content_hash="hash-gone",
             file_size=123,
             width=100,
@@ -142,11 +142,11 @@ def test_get_next_photo_returns_none_when_source_file_missing(tmp_path: Path) ->
         )
         photo_repository.upsert(photo)
 
-        result = service.get_next_photo("kitchen-dakboard")
+        result = service.get_next_photo("default", "kitchen-dakboard")
 
         assert result is None
-        assert history_repository.recent_for_client("kitchen-dakboard") == []
-        assert photo_repository.list_all() == []
+        assert history_repository.recent_for_client("default", "kitchen-dakboard") == []
+        assert photo_repository.list_all("default") == []
     finally:
         database.close()
 
@@ -171,7 +171,7 @@ def test_get_next_photo_rotates_through_all_photos(tmp_path: Path) -> None:
                 Photo(
                     id=f"hash-{i}",
                     library_id="default",
-                    source_path=photo_path,
+                    source=LocalSource(photo_path),
                     content_hash=f"hash-{i}",
                     file_size=4,
                     width=100,
@@ -181,7 +181,7 @@ def test_get_next_photo_rotates_through_all_photos(tmp_path: Path) -> None:
                 )
             )
 
-        ids = [service.get_next_photo("kitchen").id for _ in range(3)]  # type: ignore[union-attr]
+        ids = [service.get_next_photo("default", "kitchen").id for _ in range(3)]  # type: ignore[union-attr]
 
         assert len(set(ids)) == 3, f"Expected 3 distinct photos, got: {ids}"
     finally:
@@ -202,7 +202,7 @@ def test_get_next_photo_is_safe_under_concurrent_requests(tmp_path: Path) -> Non
                 Photo(
                     id=f"hash-{i}",
                     library_id="default",
-                    source_path=photo_path,
+                    source=LocalSource(photo_path),
                     content_hash=f"hash-{i}",
                     file_size=4,
                     width=100,
@@ -224,7 +224,7 @@ def test_get_next_photo_is_safe_under_concurrent_requests(tmp_path: Path) -> Non
             )
             try:
                 barrier.wait()
-                photo = service.get_next_photo("kitchen")
+                photo = service.get_next_photo("default", "kitchen")
                 results.append(photo.id if photo else None)
             except Exception as exc:
                 errors.append(exc)
@@ -267,7 +267,7 @@ def test_get_next_photo_skips_missing_file_and_serves_next(tmp_path: Path) -> No
             Photo(
                 id="hash-a",
                 library_id="default",
-                source_path=present_path,
+                source=LocalSource(present_path),
                 content_hash="hash-a",
                 file_size=4,
                 width=100,
@@ -280,7 +280,7 @@ def test_get_next_photo_skips_missing_file_and_serves_next(tmp_path: Path) -> No
             Photo(
                 id="hash-z",
                 library_id="default",
-                source_path=missing_path,
+                source=LocalSource(missing_path),
                 content_hash="hash-z",
                 file_size=4,
                 width=100,
@@ -290,16 +290,16 @@ def test_get_next_photo_skips_missing_file_and_serves_next(tmp_path: Path) -> No
             )
         )
 
-        first = service.get_next_photo("kitchen-dakboard")
+        first = service.get_next_photo("default", "kitchen-dakboard")
         assert first is not None and first.id == "hash-a"
 
-        second = service.get_next_photo("kitchen-dakboard")
+        second = service.get_next_photo("default", "kitchen-dakboard")
         assert second is not None and second.id == "hash-a"
 
-        history = history_repository.recent_for_client("kitchen-dakboard")
+        history = history_repository.recent_for_client("default", "kitchen-dakboard")
         assert [event.photo_id for event in history] == ["hash-a", "hash-a"]
 
-        available = photo_repository.list_all()
+        available = photo_repository.list_all("default")
         assert len(available) == 1
         assert available[0].id == "hash-a"
     finally:
@@ -308,7 +308,7 @@ def test_get_next_photo_skips_missing_file_and_serves_next(tmp_path: Path) -> No
 
 def _jpeg_photo(path: Path, photo_id: str) -> Photo:
     Image.new("RGB", (64, 48), (200, 100, 50)).save(path, format="JPEG")
-    return Photo(id=photo_id, library_id="default", source_path=path, content_hash=photo_id)
+    return Photo(id=photo_id, library_id="default", source=LocalSource(path), content_hash=photo_id)
 
 
 def _display_service(
@@ -333,7 +333,7 @@ def test_get_next_photo_returns_none_when_every_file_is_missing(tmp_path: Path) 
                 Photo(
                     id=name,
                     library_id="default",
-                    source_path=tmp_path / f"{name}.jpg",
+                    source=LocalSource(tmp_path / f"{name}.jpg"),
                     content_hash=name,
                 )
             )
@@ -343,9 +343,9 @@ def test_get_next_photo_returns_none_when_every_file_is_missing(tmp_path: Path) 
             selection_service=PhotoSelectionService(RotationEngine()),
         )
 
-        assert service.get_next_photo("kitchen") is None
-        assert photo_repository.list_all() == []
-        assert history_repository.recent_for_client("kitchen") == []
+        assert service.get_next_photo("default", "kitchen") is None
+        assert photo_repository.list_all("default") == []
+        assert history_repository.recent_for_client("default", "kitchen") == []
     finally:
         database.close()
 
@@ -357,7 +357,7 @@ def test_get_next_display_image_skips_missing_file(tmp_path: Path) -> None:
         missing = Photo(
             id="hash-a",
             library_id="default",
-            source_path=tmp_path / "gone.jpg",
+            source=LocalSource(tmp_path / "gone.jpg"),
             content_hash="hash-a",
         )
         good = _jpeg_photo(tmp_path / "good.jpg", "hash-b")
@@ -365,12 +365,12 @@ def test_get_next_display_image_skips_missing_file(tmp_path: Path) -> None:
         photo_repository.upsert(good)
         service = _display_service(database, tmp_path)
 
-        served = service.get_next_display_image("kitchen")
+        served = service.get_next_display_image("default", "kitchen")
 
         assert served is not None and served.photo.id == "hash-b"
         assert served.path.is_file() and served.path.is_relative_to(tmp_path / "generated")
-        assert [p.id for p in photo_repository.list_all()] == ["hash-b"]
-        history = RotationHistoryRepository(database).recent_for_client("kitchen")
+        assert [p.id for p in photo_repository.list_all("default")] == ["hash-b"]
+        history = RotationHistoryRepository(database).recent_for_client("default", "kitchen")
         assert [event.photo_id for event in history] == ["hash-b"]
     finally:
         database.close()
@@ -383,7 +383,9 @@ def test_get_next_display_image_skips_undecodable_photo_once(
     try:
         photo_repository = PhotoRepository(database)
         bad_path = make_data_truncated_heic(tmp_path / "bad.heic", (64, 48))
-        bad = Photo(id="hash-a", library_id="default", source_path=bad_path, content_hash="hash-a")
+        bad = Photo(
+            id="hash-a", library_id="default", source=LocalSource(bad_path), content_hash="hash-a"
+        )
         good = _jpeg_photo(tmp_path / "good.jpg", "hash-b")
         photo_repository.upsert(bad)
         photo_repository.upsert(good)
@@ -399,17 +401,17 @@ def test_get_next_display_image_skips_undecodable_photo_once(
 
         monkeypatch.setattr(DisplayImageCache, "get_or_create", spy)
 
-        first = service.get_next_display_image("kitchen")
-        second = service.get_next_display_image("kitchen")
+        first = service.get_next_display_image("default", "kitchen")
+        second = service.get_next_display_image("default", "kitchen")
 
         assert first is not None and first.photo.id == "hash-b"
         assert second is not None and second.photo.id == "hash-b"
         assert attempts == ["hash-a", "hash-b", "hash-b"]
         assert [(f.photo_id, f.error) for f in failures.snapshot()] == [("hash-a", "ValueError")]
-        history = RotationHistoryRepository(database).recent_for_client("kitchen")
+        history = RotationHistoryRepository(database).recent_for_client("default", "kitchen")
         assert {event.photo_id for event in history} == {"hash-b"}
         # A decode failure is not a missing file: the photo stays available.
-        assert {p.id for p in photo_repository.list_all()} == {"hash-a", "hash-b"}
+        assert {p.id for p in photo_repository.list_all("default")} == {"hash-a", "hash-b"}
     finally:
         database.close()
 
@@ -421,14 +423,19 @@ def test_get_next_display_image_returns_none_when_only_photo_is_undecodable(
     try:
         bad_path = make_data_truncated_heic(tmp_path / "bad.heic", (64, 48))
         PhotoRepository(database).upsert(
-            Photo(id="hash-a", library_id="default", source_path=bad_path, content_hash="hash-a")
+            Photo(
+                id="hash-a",
+                library_id="default",
+                source=LocalSource(bad_path),
+                content_hash="hash-a",
+            )
         )
         failures = DisplayFailures()
         service = _display_service(database, tmp_path, failures)
 
-        assert service.get_next_display_image("kitchen") is None
+        assert service.get_next_display_image("default", "kitchen") is None
         assert failures.contains("hash-a")
-        assert RotationHistoryRepository(database).recent_for_client("kitchen") == []
+        assert RotationHistoryRepository(database).recent_for_client("default", "kitchen") == []
     finally:
         database.close()
 
@@ -448,10 +455,10 @@ def test_get_next_display_image_write_failure_propagates_without_history(
         monkeypatch.setattr("frameflow.derivatives.display.os.replace", fail_replace)
 
         with pytest.raises(OSError):
-            service.get_next_display_image("kitchen")
+            service.get_next_display_image("default", "kitchen")
 
         assert not failures.contains("hash-a")
-        assert RotationHistoryRepository(database).recent_for_client("kitchen") == []
+        assert RotationHistoryRepository(database).recent_for_client("default", "kitchen") == []
     finally:
         database.close()
 
@@ -466,6 +473,6 @@ def test_get_next_display_image_requires_a_cache(tmp_path: Path) -> None:
         )
 
         with pytest.raises(RuntimeError, match="display image cache"):
-            service.get_next_display_image("kitchen")
+            service.get_next_display_image("default", "kitchen")
     finally:
         database.close()

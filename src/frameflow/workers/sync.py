@@ -99,6 +99,7 @@ def build_scan_scheduler(
     synchronizer = PhotoSynchronizer(
         repository=PhotoRepository(connection),
         extractor=MetadataExtractor(),
+        library_id=_LIBRARY_ID,
     )
     scanner = PhotoScanner(provider=provider, synchronizer=synchronizer)
     return ScanScheduler(scanner=scanner, sync_state=_sync_state)

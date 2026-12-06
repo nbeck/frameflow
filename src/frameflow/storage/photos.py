@@ -6,7 +6,28 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo, PhotoSource, ReferenceSource, split_photo_id
+
+_PHOTO_COLUMNS = """
+    library_id,
+    source_path,
+    content_hash,
+    file_size,
+    width,
+    height,
+    image_format,
+    modified_at,
+    provider_asset_id
+"""
+
+# The ADR-0013 read rule, for one library. A row's kind is provider_asset_id: set only on
+# reference rows. Local rows: available AND attached (source_path NOT NULL). Reference rows:
+# available (their source_path is always NULL). A library holding both kinds returns both.
+_READ_RULE = """
+    library_id = ?
+    AND available = 1
+    AND (source_path IS NOT NULL OR provider_asset_id IS NOT NULL)
+"""
 
 
 class PhotoConflictError(Exception):
@@ -39,12 +60,17 @@ class PhotoRepository:
         3. Otherwise a new row is inserted.
 
         Raises PhotoConflictError if the write still violates a constraint. Nothing is
-        written in that case.
+        written in that case. Only local photos are stored here; a reference photo raises
+        ValueError (reference sync is RM5).
         """
+
+        source_path = photo.source_path
+        if source_path is None:
+            raise ValueError(f"upsert stores local photos only: photo_id={photo.id}")
 
         values = (
             photo.library_id,
-            str(photo.source_path),
+            str(source_path),
             photo.file_size,
             photo.width,
             photo.height,
@@ -52,7 +78,7 @@ class PhotoRepository:
             photo.modified_at.isoformat() if photo.modified_at else "",
             photo.content_hash,
         )
-        path_held_by_other_content = (str(photo.source_path), photo.content_hash)
+        path_held_by_other_content = (str(source_path), photo.content_hash)
 
         try:
             self._connection.execute(
@@ -110,102 +136,42 @@ class PhotoRepository:
                 )
         except sqlite3.IntegrityError as exc:
             self._connection.rollback()
-            raise PhotoConflictError(photo.source_path, exc) from exc
+            raise PhotoConflictError(source_path, exc) from exc
 
         self._connection.commit()
 
-    def get_by_id(self, photo_id: str) -> Photo | None:
-        """Return a photo by its canonical domain ID (currently stored as content_hash).
+    def get_by_id(self, library_id: str, photo_id: str) -> Photo | None:
+        """Return a photo in a library by its canonical domain ID (stored as content_hash).
 
-        A detached photo (no source path) is not returned.
+        Uses the same read rule as list_all, so a detached or unavailable photo is not
+        returned.
         """
 
-        row = self._connection.execute(
-            """
-            SELECT
-                library_id,
-                source_path,
-                content_hash,
-                file_size,
-                width,
-                height,
-                image_format,
-                modified_at
-            FROM photos
-            WHERE content_hash = ? AND source_path IS NOT NULL
-            """,
-            (photo_id,),
-        ).fetchone()
+        query = f"SELECT {_PHOTO_COLUMNS} FROM photos WHERE {_READ_RULE} AND content_hash = ?"  # noqa: S608 (constant SQL)
+        row = self._connection.execute(query, (library_id, photo_id)).fetchone()
 
-        if row is None:
-            return None
+        return None if row is None else _row_to_photo(row)
 
-        content_hash = str(row[2])
-        modified_at_value = str(row[7])
+    def list_all(self, library_id: str) -> list[Photo]:
+        """Return the library's readable photos (ADR-0013 read rule)."""
 
-        return Photo(
-            id=content_hash,
-            library_id=str(row[0]),
-            source_path=Path(str(row[1])),
-            content_hash=content_hash,
-            file_size=int(row[3]),
-            width=int(row[4]),
-            height=int(row[5]),
-            image_format=str(row[6]),
-            modified_at=(datetime.fromisoformat(modified_at_value) if modified_at_value else None),
-        )
+        query = f"SELECT {_PHOTO_COLUMNS} FROM photos WHERE {_READ_RULE} ORDER BY source_path"  # noqa: S608 (constant SQL)
+        rows = self._connection.execute(query, (library_id,)).fetchall()
 
-    def list_all(self) -> list[Photo]:
-        """Return all available photos."""
+        return [_row_to_photo(row) for row in rows]
 
-        rows = self._connection.execute("""
-            SELECT
-                library_id,
-                source_path,
-                content_hash,
-                file_size,
-                width,
-                height,
-                image_format,
-                modified_at
-            FROM photos
-            WHERE available = 1
-            ORDER BY source_path
-            """).fetchall()
-
-        photos: list[Photo] = []
-        for row in rows:
-            content_hash = str(row[2])
-            modified_at_value = str(row[7])
-            photos.append(
-                Photo(
-                    id=content_hash,
-                    library_id=str(row[0]),
-                    source_path=Path(str(row[1])),
-                    content_hash=content_hash,
-                    file_size=int(row[3]),
-                    width=int(row[4]),
-                    height=int(row[5]),
-                    image_format=str(row[6]),
-                    modified_at=(
-                        datetime.fromisoformat(modified_at_value) if modified_at_value else None
-                    ),
-                )
-            )
-
-        return photos
-
-    def list_paths(self) -> set[Path]:
-        """Return all stored photo source paths. Detached photos have none."""
+    def list_paths(self, library_id: str) -> set[Path]:
+        """Return the library's stored photo source paths. Detached photos have none."""
 
         rows = self._connection.execute(
-            "SELECT source_path FROM photos WHERE source_path IS NOT NULL"
+            "SELECT source_path FROM photos WHERE library_id = ? AND source_path IS NOT NULL",
+            (library_id,),
         ).fetchall()
 
         return {Path(str(row[0])) for row in rows}
 
-    def mark_unavailable(self, paths: set[Path]) -> int:
-        """Mark photos at the given paths as unavailable.
+    def mark_unavailable(self, library_id: str, paths: set[Path]) -> int:
+        """Mark the library's photos at the given paths as unavailable.
 
         Returns the number of records updated.
         """
@@ -218,8 +184,8 @@ class PhotoRepository:
             cursor = self._connection.execute(
                 "UPDATE photos"
                 " SET available = 0, updated_at = CURRENT_TIMESTAMP"
-                " WHERE source_path = ?",
-                (str(path),),
+                " WHERE library_id = ? AND source_path = ?",
+                (library_id, str(path)),
             )
             updated += cursor.rowcount
 
@@ -233,7 +199,10 @@ class PhotoRepository:
         Detached photos (no source path) are kept.
         """
 
-        existing_paths = self.list_paths()
+        rows = self._connection.execute(
+            "SELECT source_path FROM photos WHERE source_path IS NOT NULL"
+        ).fetchall()
+        existing_paths = {Path(str(row[0])) for row in rows}
         missing_paths = existing_paths - current_paths
 
         for path in missing_paths:
@@ -254,3 +223,31 @@ class PhotoRepository:
         assert row is not None
 
         return int(row[0])
+
+
+def _row_to_photo(row: sqlite3.Row | tuple[object, ...]) -> Photo:
+    """Map a row selected with _PHOTO_COLUMNS to a Photo."""
+
+    content_hash = str(row[2])
+    modified_at_value = str(row[7])
+    provider_asset_id = row[8]
+    source: PhotoSource
+    if provider_asset_id is not None:
+        provider, _ = split_photo_id(content_hash)
+        if provider is None:
+            raise ValueError(f"Reference photo ID has no provider prefix: {content_hash}")
+        source = ReferenceSource(provider=provider, provider_asset_id=str(provider_asset_id))
+    else:
+        source = LocalSource(Path(str(row[1])))
+
+    return Photo(
+        id=content_hash,
+        library_id=str(row[0]),
+        source=source,
+        content_hash=content_hash,
+        file_size=int(str(row[3])),
+        width=int(str(row[4])),
+        height=int(str(row[5])),
+        image_format=str(row[6]),
+        modified_at=(datetime.fromisoformat(modified_at_value) if modified_at_value else None),
+    )

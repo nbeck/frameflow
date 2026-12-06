@@ -45,6 +45,7 @@ def test_photo_scanner_runs_scan(tmp_path: Path) -> None:
         synchronizer = PhotoSynchronizer(
             repository=repository,
             extractor=MetadataExtractor(),
+            library_id="family",
         )
 
         scanner = PhotoScanner(

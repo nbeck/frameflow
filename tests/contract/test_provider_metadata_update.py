@@ -33,6 +33,14 @@ from frameflow.storage import PhotoRepository, initialize_database
 
 pytestmark = pytest.mark.contract
 
+
+def _file_name(photo: Photo) -> str:
+    """Return a local photo's file name."""
+
+    assert photo.source_path is not None
+    return photo.source_path.name
+
+
 ProviderFactory = Callable[[Path], FileProvider]
 
 
@@ -65,12 +73,14 @@ def database(tmp_path: Path) -> Generator[sqlite3.Connection, None, None]:
 
 
 def _scan(provider: FileProvider, repository: PhotoRepository) -> SyncResult:
-    synchronizer = PhotoSynchronizer(repository=repository, extractor=MetadataExtractor())
+    synchronizer = PhotoSynchronizer(
+        repository=repository, extractor=MetadataExtractor(), library_id="default"
+    )
     return PhotoScanner(provider=provider, synchronizer=synchronizer).scan()
 
 
 def _photo_at(repository: PhotoRepository, name: str) -> Photo:
-    (photo,) = [p for p in repository.list_all() if p.source_path.name == name]
+    (photo,) = [p for p in repository.list_all("default") if _file_name(p) == name]
     return photo
 
 
@@ -95,7 +105,8 @@ def test_edited_file_is_stored_as_new_photo_with_new_metadata(
     old = _photo_at(repository, "a.jpg")
     if displayed:
         history.record(
-            DisplayEvent(photo_id=old.id, client_id="kitchen", displayed_at=datetime.now(UTC))
+            "default",
+            DisplayEvent(photo_id=old.id, client_id="kitchen", displayed_at=datetime.now(UTC)),
         )
 
     _edit(library / "a.jpg")
@@ -113,8 +124,8 @@ def test_edited_file_is_stored_as_new_photo_with_new_metadata(
     assert new.id != old.id
     assert new.modified_at is not None and old.modified_at is not None
     assert new.modified_at > old.modified_at
-    assert repository.get_by_id(old.id) is None
-    assert [e.photo_id for e in history.recent_for_client("kitchen")] == (
+    assert repository.get_by_id("default", old.id) is None
+    assert [e.photo_id for e in history.recent_for_client("default", "kitchen")] == (
         [old.id] if displayed else []
     )
     stored = database.execute("SELECT COUNT(*) FROM photos").fetchone()
@@ -130,7 +141,8 @@ def test_restored_file_gets_its_original_photo_and_history_back(
     _scan(provider_factory(library), repository)
     old = _photo_at(repository, "a.jpg")
     history.record(
-        DisplayEvent(photo_id=old.id, client_id="kitchen", displayed_at=datetime.now(UTC))
+        "default",
+        DisplayEvent(photo_id=old.id, client_id="kitchen", displayed_at=datetime.now(UTC)),
     )
     _edit(library / "a.jpg")
     _scan(provider_factory(library), repository)
@@ -140,4 +152,4 @@ def test_restored_file_gets_its_original_photo_and_history_back(
 
     assert result.skipped_files == []
     assert _photo_at(repository, "a.jpg").id == old.id
-    assert [e.photo_id for e in history.recent_for_client("kitchen")] == [old.id]
+    assert [e.photo_id for e in history.recent_for_client("default", "kitchen")] == [old.id]

@@ -89,6 +89,8 @@ GET /photos/next?client_id=X
 
 `GET /displays/{display_id}/photo` uses the same loop through `PhotoService.get_next_display_image`, and inside `_rotation_lock` also calls `DisplayImageCache.get_or_create` before recording history (undecodable photos go to `DisplayFailures` and are skipped). It serves the cached JPEG, not the original. It requires that display's token (`require_display_token`), and every route except `/health` requires a token (ADR-0011).
 
+Reads are library-scoped: `list_all(library_id)` and `recent_for_client(library_id, …)` only see one library. The display route gets its library from `get_display_library_id` (`DEFAULT_LIBRARY_ID` until RM4); admin routes pass `DEFAULT_LIBRARY_ID`.
+
 ### Sync flow
 
 ```

@@ -6,8 +6,12 @@ from .models import (
     Client,
     DisplayEvent,
     Library,
+    LocalSource,
     Photo,
+    PhotoSource,
+    ReferenceSource,
     is_valid_library_id,
+    split_photo_id,
 )
 
 __all__ = [
@@ -16,6 +20,10 @@ __all__ = [
     "Client",
     "DisplayEvent",
     "Library",
+    "LocalSource",
     "Photo",
+    "PhotoSource",
+    "ReferenceSource",
     "is_valid_library_id",
+    "split_photo_id",
 ]

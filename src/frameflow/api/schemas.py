@@ -15,7 +15,7 @@ class PhotoSummary(BaseModel):
     """A single photo entry returned by GET /photos."""
 
     id: str
-    source_path: str
+    source_path: str | None
 
 
 class SkippedFileSummary(BaseModel):
@@ -29,7 +29,7 @@ class DisplayFailureSummary(BaseModel):
     """A photo whose display JPEG could not be generated, as reported by GET /status."""
 
     photo_id: str
-    source_path: str
+    source_path: str | None
     error: str
 
 

@@ -2,7 +2,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from frameflow.domain import DisplayEvent, Photo
+from frameflow.domain import DisplayEvent, LocalSource, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.storage import PhotoRepository, initialize_database
 
@@ -17,7 +17,7 @@ def _create_photo(
         Photo(
             id=f"hash-{photo_number}",
             library_id="default",
-            source_path=Path(source_path),
+            source=LocalSource(Path(source_path)),
             content_hash=f"hash-{photo_number}",
             file_size=100,
             width=1920,
@@ -36,11 +36,12 @@ def test_rotation_history_repository_records_event(tmp_path: Path) -> None:
         repository = RotationHistoryRepository(database)
 
         repository.record(
+            "default",
             DisplayEvent(
                 photo_id="hash-1",
                 client_id="kitchen-dakboard",
                 displayed_at=datetime(2026, 1, 1, tzinfo=UTC),
-            )
+            ),
         )
 
         assert repository.count() == 1
@@ -75,11 +76,11 @@ def test_rotation_history_repository_returns_recent_events_for_client(
             displayed_at=datetime(2026, 1, 3, tzinfo=UTC),
         )
 
-        repository.record(older_event)
-        repository.record(newer_event)
-        repository.record(other_client_event)
+        repository.record("default", older_event)
+        repository.record("default", newer_event)
+        repository.record("default", other_client_event)
 
-        events = repository.recent_for_client("kitchen-dakboard")
+        events = repository.recent_for_client("default", "kitchen-dakboard")
 
         assert events == [newer_event, older_event]
     finally:
@@ -95,21 +96,23 @@ def test_rotation_history_repository_respects_limit(tmp_path: Path) -> None:
         repository = RotationHistoryRepository(database)
 
         repository.record(
+            "default",
             DisplayEvent(
                 photo_id="hash-1",
                 client_id="kitchen-dakboard",
                 displayed_at=datetime(2026, 1, 1, tzinfo=UTC),
-            )
+            ),
         )
         repository.record(
+            "default",
             DisplayEvent(
                 photo_id="hash-2",
                 client_id="kitchen-dakboard",
                 displayed_at=datetime(2026, 1, 2, tzinfo=UTC),
-            )
+            ),
         )
 
-        events = repository.recent_for_client("kitchen-dakboard", limit=1)
+        events = repository.recent_for_client("default", "kitchen-dakboard", limit=1)
 
         assert len(events) == 1
         assert events[0].photo_id == "hash-2"

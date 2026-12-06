@@ -46,7 +46,9 @@ def client(tmp_path: Path, library: Path) -> Generator[TestClient, None, None]:
     scheduler = ScanScheduler(
         scanner=PhotoScanner(
             provider=LocalFileProvider(library_id="default", root_path=library),
-            synchronizer=PhotoSynchronizer(repository=repository, extractor=MetadataExtractor()),
+            synchronizer=PhotoSynchronizer(
+                repository=repository, extractor=MetadataExtractor(), library_id="default"
+            ),
         ),
         sync_state=state,
     )

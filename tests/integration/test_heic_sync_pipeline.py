@@ -52,7 +52,9 @@ def client(tmp_path: Path, heic_library: Path) -> Generator[TestClient, None, No
     scheduler = ScanScheduler(
         scanner=PhotoScanner(
             provider=LocalFileProvider(library_id="default", root_path=heic_library),
-            synchronizer=PhotoSynchronizer(repository=repository, extractor=MetadataExtractor()),
+            synchronizer=PhotoSynchronizer(
+                repository=repository, extractor=MetadataExtractor(), library_id="default"
+            ),
         ),
         sync_state=state,
     )

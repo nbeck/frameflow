@@ -30,7 +30,7 @@ RECIPE_VERSION = 1
 class DisplayImageError(Exception):
     """Raised when an original cannot be decoded into a display JPEG."""
 
-    def __init__(self, source_path: Path, cause: Exception) -> None:
+    def __init__(self, source_path: Path | None, cause: Exception) -> None:
         super().__init__(f"{type(cause).__name__}: {cause}")
         self.source_path = source_path
         self.error_type = type(cause).__name__
@@ -54,15 +54,20 @@ class DisplayImageCache:
     def get_or_create(self, photo: Photo) -> Path:
         """Return the display JPEG for a photo, generating it if it is not cached.
 
-        Raises DisplayImageError if the original cannot be decoded. Raises OSError if the
-        JPEG cannot be written; that is a server problem, not a problem with the photo.
+        Raises DisplayImageError if the original cannot be decoded, or if the photo is a
+        reference photo with no cached JPEG (fetching from the provider is not built yet).
+        Raises OSError if the JPEG cannot be written; that is a server problem, not a
+        problem with the photo.
         """
 
         target = self.path_for(photo)
         if target.is_file():
             return target
 
-        data = self._render(photo.source_path)
+        source_path = photo.source_path
+        if source_path is None:
+            raise DisplayImageError(None, LookupError("no local original to render"))
+        data = self._render(source_path)
         _write_atomically(target, data)
         return target
 
@@ -117,7 +122,7 @@ class DisplayFailure:
     """A photo whose display JPEG could not be generated."""
 
     photo_id: str
-    source_path: Path
+    source_path: Path | None
     error: str
 
 
@@ -147,8 +152,10 @@ class DisplayFailures:
             return photo_id in self._failures
 
     def snapshot(self) -> list[DisplayFailure]:
-        """Return all recorded failures, ordered by source path."""
+        """Return all recorded failures, ordered by source path, then photo ID."""
 
         with self._lock:
             failures = list(self._failures.values())
-        return sorted(failures, key=lambda failure: str(failure.source_path))
+        return sorted(
+            failures, key=lambda failure: (str(failure.source_path or ""), failure.photo_id)
+        )

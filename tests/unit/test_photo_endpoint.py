@@ -11,7 +11,7 @@ from PIL import Image
 
 from frameflow.api.app import app
 from frameflow.api.dependencies import get_photo_service
-from frameflow.domain import Photo
+from frameflow.domain import LocalSource, Photo
 
 
 def _make_jpeg(path: Path) -> None:
@@ -36,17 +36,17 @@ class StubPhotoService:
         self._photo_by_id = photo_by_id
         self.client_id: str | None = None
 
-    def list_photos(self) -> list[Photo]:
+    def list_photos(self, library_id: str) -> list[Photo]:
         """Return configured photos."""
 
         return self._photos
 
-    def get_photo_by_id(self, photo_id: str) -> Photo | None:
+    def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         """Return configured photo for ID lookup."""
 
         return self._photo_by_id
 
-    def get_next_photo(self, client_id: str) -> Photo | None:
+    def get_next_photo(self, library_id: str, client_id: str) -> Photo | None:
         """Return a configured photo."""
 
         self.client_id = client_id
@@ -76,7 +76,7 @@ def test_list_photos_returns_photo_metadata(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-1",
         file_size=photo_path.stat().st_size,
         width=100,
@@ -110,7 +110,7 @@ def test_list_photos_returns_multiple_photos(tmp_path: Path) -> None:
     photo_1 = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path_1,
+        source=LocalSource(photo_path_1),
         content_hash="hash-1",
         file_size=photo_path_1.stat().st_size,
         width=100,
@@ -121,7 +121,7 @@ def test_list_photos_returns_multiple_photos(tmp_path: Path) -> None:
     photo_2 = Photo(
         id="hash-2",
         library_id="default",
-        source_path=photo_path_2,
+        source=LocalSource(photo_path_2),
         content_hash="hash-2",
         file_size=photo_path_2.stat().st_size,
         width=200,
@@ -159,7 +159,7 @@ def test_list_photos_does_not_expose_sqlite_surrogate_id(tmp_path: Path) -> None
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-1",
         file_size=photo_path.stat().st_size,
         width=100,
@@ -214,7 +214,7 @@ def test_next_photo_returns_file(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-1",
         file_size=photo_path.stat().st_size,
         width=100,
@@ -255,7 +255,7 @@ def test_next_photo_returns_not_found_when_file_missing(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=tmp_path / "missing.jpg",
+        source=LocalSource(tmp_path / "missing.jpg"),
         content_hash="hash-1",
         file_size=123,
         width=100,
@@ -285,7 +285,7 @@ def test_thumbnail_returns_image_response(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-1",
         file_size=photo_path.stat().st_size,
         width=100,
@@ -316,7 +316,7 @@ def test_thumbnail_returns_jpeg_for_heic_photo(
     photo = Photo(
         id="hash-heic",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-heic",
         file_size=photo_path.stat().st_size,
         width=800,
@@ -355,7 +355,7 @@ def test_thumbnail_returns_404_when_file_missing(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=tmp_path / "missing.jpg",
+        source=LocalSource(tmp_path / "missing.jpg"),
         content_hash="hash-1",
         file_size=123,
         width=100,
@@ -382,7 +382,7 @@ def test_thumbnail_returns_500_when_image_is_corrupt(tmp_path: Path) -> None:
     photo = Photo(
         id="hash-1",
         library_id="default",
-        source_path=photo_path,
+        source=LocalSource(photo_path),
         content_hash="hash-1",
         file_size=photo_path.stat().st_size,
         width=100,

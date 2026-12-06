@@ -61,7 +61,9 @@ def pipeline(tmp_path: Path, library: Path) -> Generator[Pipeline, None, None]:
     scheduler = ScanScheduler(
         scanner=PhotoScanner(
             provider=LocalFileProvider(library_id="default", root_path=library),
-            synchronizer=PhotoSynchronizer(repository=repository, extractor=MetadataExtractor()),
+            synchronizer=PhotoSynchronizer(
+                repository=repository, extractor=MetadataExtractor(), library_id="default"
+            ),
         ),
         sync_state=state,
     )
@@ -195,7 +197,7 @@ def test_only_undecodable_photo_returns_503_and_is_reported(
     assert response.status_code == 503
     failures = pipeline.client.get("/status").json()["display_failures"]
     assert [f["source_path"] for f in failures] == [str(pipeline.library / "truncated.heic")]
-    assert pipeline.history.recent_for_client("kitchen") == []
+    assert pipeline.history.recent_for_client("default", "kitchen") == []
 
 
 def test_photos_next_skips_missing_file_and_serves_original(pipeline: Pipeline) -> None:
