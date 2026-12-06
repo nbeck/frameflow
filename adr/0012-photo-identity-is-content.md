@@ -1,6 +1,7 @@
 # ADR-0012: Photo Identity Is Content; a Path Is Where a Photo Currently Lives
 
-- Status: Accepted (issues #116, #117)
+- Status: Accepted (issues #116, #117). Identity, rule 2 wording and the detached rule
+  amended by ADR-0013 for reference providers.
 - Date: 2026-11-30
 
 ## Context
@@ -38,6 +39,9 @@ never rewritten. `source_path` is a nullable, unique attribute that sync assigns
 photo's content is at that path. A photo whose path is taken by different content keeps its ID
 and display history with no path until its content reappears.
 
+This applies to the `local` provider. Reference providers use provider-scoped identity
+(ADR-0013).
+
 ### Sync rules (`PhotoRepository.upsert`, one transaction per file)
 
 1. **Free the path.** If a row holding different content has this path:
@@ -54,7 +58,8 @@ Consequences of the rules:
   is shown next. This is accepted.
 - A reused file name starts with a clean history.
 - Rows with a `NULL` path are never returned by `list_all`, `list_paths` or `get_by_id`, and
-  `delete_missing` never removes them. `Photo.source_path` stays non-optional in the domain.
+  `delete_missing` never removes them. For local rows, `source_path` is required. Reference rows
+  have no path (ADR-0013).
 
 ### Display JPEG cache
 

@@ -1,8 +1,8 @@
 # ADR-0013: Provider-Scoped Photo Identity
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-05
-- Amends: ADR-0012 (identity rule, rule 2 wording, and the detached-row rule), once accepted
+- Amends: ADR-0012 (identity rule, rule 2 wording, and the detached-row rule)
 
 ## Context
 
@@ -88,6 +88,24 @@ If either assumption turns out to be false, the failure is contained to that lib
 The contract tests for the provider record this assumption as an explicit fixture case:
 "same fingerprint in two listings means same photo".
 
+No separate spike tests an edit before the build (Nate, 2026-12-05). The fingerprint stays
+Inferred, and containment is the checksum and change-tag re-render plus the anomaly guard
+(see "Consequences"). The first real edit is checked after RM5 merges: Nate edits one photo
+in the FrameFlow Test album (a crop or a filter) and waits one sync. The result is recorded
+below.
+
+#### Edit check (recorded after RM5)
+
+| Question | Result |
+|---|---|
+| Did the edited photo's provider asset ID change? | Not yet checked |
+| Was the cached display JPEG re-rendered? | Not yet checked |
+| Was the photo's display history kept? | Not yet checked |
+
+If the ID changes on edit, the photo restarts its history, as for an edited local photo
+(ADR-0012). If the ID stays the same, the checksum rule re-renders the JPEG and history is
+kept. Either outcome is acceptable. The record turns "Inferred" into a tested fact.
+
 ### 4. A stored provider asset ID is never rewritten
 
 This is ADR-0012 rule 2, restated for reference rows:
@@ -142,13 +160,14 @@ provider reference. `Photo.source_path` is no longer a non-optional field on eve
 - `photo_history.photo_id` references `photos(content_hash)` today. Reference rows store
   their `Photo.id` in that same column, so history needs no change.
 - Renaming the column (for example to `photo_key`) is deferred. It would touch every query
-  and the history foreign key for no behavior change.
+  and the history foreign key for no behavior change. It is tracked as known tech debt in
+  the build plan (`docs/roadmap/reference-mode.md`).
 - The schema step (v7) is specified in the build plan, not here.
 
-### Changes to ADR-0012's text when this ADR is accepted
+### Changes to ADR-0012's text (applied on acceptance, 2026-12-05)
 
-On acceptance, update ADR-0012's header and add pointers, matching how ADR-0010 records
-ADR-0011's amendments. Do not rewrite ADR-0012's body:
+ADR-0012's header was updated and pointers were added, matching how ADR-0010 records
+ADR-0011's amendments. ADR-0012's body was not otherwise rewritten:
 
 - Status line: `Accepted (issues #116, #117). Identity, rule 2 wording and the detached rule
   amended by ADR-0013 for reference providers.`
@@ -158,6 +177,7 @@ ADR-0011's amendments. Do not rewrite ADR-0012's body:
   domain" with: "For local rows, `source_path` is required. Reference rows have no path
   (ADR-0013)."
 - `CLAUDE.md`, "Established Architectural Decisions": the same two qualifications.
+- `adr/README.md`: this ADR is listed in the index.
 
 ## Consequences
 
@@ -178,13 +198,14 @@ ADR-0011's amendments. Do not rewrite ADR-0012's body:
   - Rule 3 bounds the damage: a stale JPEG, or a lost history for one library.
   - A provider-side ID scheme change would show up in sync as "everything removed,
     everything new". The sync worker must treat a listing that replaces more than half of a
-    library as an anomaly, log it, and hold the change for the operator rather than delete
-    history.
+    library as an anomaly, log it, and hold the change until the operator runs
+    `frameflow admin library accept-sync <slug>`, rather than delete history. The 50%
+    threshold and the hold were confirmed by Nate on 2026-12-05.
 - **Deferred:**
   - Legacy album identity: the `photoGuid` from sharedstreams. The `ss` prefix is reserved
     for it.
   - Videos and Live Photos.
-  - Renaming `content_hash`.
+  - Renaming `content_hash` (known tech debt in the build plan).
   - Merging a family's history if it later moves between providers.
 
 ## Rejected alternatives
