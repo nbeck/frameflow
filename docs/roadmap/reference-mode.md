@@ -2,9 +2,21 @@
 
 ## Status
 
-**Proposed.** This plan builds what ADR-0013 (provider-scoped photo identity) and ADR-0014
-(multi-library hosting for family and friends) propose. Nothing here is built until Nate
-accepts both ADRs. No issues are filed yet.
+**Ready to build.** This plan builds what ADR-0013 (provider-scoped photo identity) and
+ADR-0014 (multi-library hosting for family and friends) decide. Both ADRs were accepted on
+2026-12-05. No issues are filed yet.
+
+## Decisions (Nate, 2026-12-05)
+
+| Question | Decision | Recorded in |
+|---|---|---|
+| Revoke purge bound | Within 2 hours of the link going off. | ADR-0014, "Display cache cap and purge"; RM7 |
+| Cache cap | 1 GB per library (the Mac mini has about 357 GiB free). | ADR-0014, "Display cache cap and purge"; RM6 |
+| Anomaly guard | A listing that replaces more than 50% of a library is held until `accept-sync`. | ADR-0013, "Consequences"; RM5 |
+| Display tokens | Reference displays use a hashed `displays` table (amends ADR-0011). | ADR-0014, "Impact on ADR-0011"; ADR-0011; RM4 |
+| Edit spike | Skipped. The fingerprint stays Inferred. The first real edit is checked after RM5 and recorded in ADR-0013. | ADR-0013, rule 3; RM5 |
+| `cryptography` dependency | Approved. | ADR-0014, "Link tokens are credentials"; RM4 |
+| Kill switch | Keeps library rows and encrypted links, purges reference caches. Reversible. | ADR-0014, "Accepted risk"; RM7 |
 
 ## Objective
 
@@ -40,6 +52,7 @@ Albums (OS 27 share links) on their displays, without storing originals:
 | RM5 | Reference sync worker | M | Reference libraries fill with metadata rows | RM3, RM4 |
 | RM6 | Cache-backed serving path | L | A family's display shows their photos | RM2, RM5 |
 | RM7 | Hardening: budgets, revoke purge, degraded mode | M | Polite, bounded and self-cleaning in production | RM6 |
+| RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v8; no behavior change | RM7 |
 
 ## RM1: Schema v7 and the library model
 
@@ -205,7 +218,7 @@ Plus:
   - `display add <display_id> --library <slug>`: creates a token, prints it once, and stores
     its SHA-256.
   - `display remove <display_id>`.
-- Encryption: AES-256-GCM from `cryptography`, a new dependency. The key comes from
+- Encryption: AES-256-GCM from `cryptography`, a new dependency (approved 2026-12-05). The key comes from
   `FRAMEFLOW_LINK_KEY`. The library ID is the associated data, and a key-version byte comes
   first.
 - Startup fails closed when any reference library exists and the key is missing or invalid.
@@ -248,6 +261,8 @@ Plus:
   and `grep` of the logs and the database finds no link token.
 - The display's request returns 503 with `Retry-After`, because no photos have synced yet.
   Beck Family is unaffected.
+- Before adding any real family, give the album owner
+  [the album owner notice](../operations/album-owner-notice.md).
 
 ## RM5: Reference sync worker
 
@@ -296,6 +311,16 @@ Plus:
 - Add a photo to the test album. It appears after the next poll. Remove it, and it goes
   away.
 - The logs show no tokens or URLs, and the poll count matches the interval.
+- **Edit check** (ADR-0013, rule 3). Edit one photo in the FrameFlow Test album (a crop or a
+  filter), wait one sync, and record in ADR-0013's "Edit check" table:
+  - whether the photo's provider asset ID changed (compare `provider_asset_id` before and
+    after, in the database);
+  - whether the cached display JPEG was re-rendered (the sync deletes the old cache file
+    when the checksum or change tag changes, and the next serve writes a new one);
+  - whether the photo's display history was kept.
+
+  Reference photos are first served in RM6. If RM6 has not merged yet, record the ID result
+  now and finish the other two rows after RM6 merges (see RM6).
 
 ## RM6: Cache-backed serving path
 
@@ -342,6 +367,8 @@ Plus:
 - With the network to Apple blocked, or a forced pause, the display keeps rotating cached
   photos.
 - Beck Family displays are unaffected.
+- If RM5's edit check could not answer the re-render and history rows, repeat the edit now
+  and complete ADR-0013's "Edit check" table.
 
 ## RM7: Hardening: budgets, revoke purge, degraded mode
 
@@ -395,6 +422,30 @@ Plus:
 - Per-family admin, logins or self-service.
 - Paid tiers, public signup and billing.
 - Moving Beck Family off the local folder.
-- Renaming `photos.content_hash`.
 
 These match ADR-0014's out-of-scope list. Any of them needs a new ADR, or an amendment, first.
+
+## Known tech debt
+
+### Reference-photo IDs live in the `content_hash` column
+
+- **What.** Reference rows store their `Photo.id` (`ck-<sha256 hex>`) in
+  `photos.content_hash` (ADR-0013, "Where `Photo.id` is stored"). For those rows the column
+  holds no content hash, so its name misleads anyone reading the schema or a query.
+- **Why it was deferred.** `photo_history.photo_id` references `photos(content_hash)`.
+  Renaming the column touches every photo query and that foreign key, with no behavior
+  change, so it was kept out of RM1–RM7.
+- **When.** A follow-up milestone, **RM8**, after RM7 merges and reference mode has run in
+  production for a while. It is a single-purpose PR, and it should not be combined with
+  feature work.
+- **Migration it needs.**
+  - Schema v8, one new step in `_STEPS`. The usual `<db>.v7.bak` backup runs first.
+  - `ALTER TABLE photos RENAME COLUMN content_hash TO photo_key`. SQLite (3.25 or later)
+    updates the foreign key in `photo_history` to match, and PostgreSQL accepts the same
+    statement.
+  - Rename the unique index to match, and update `SCHEMA_SQL`, every repository query, the
+    domain mapping, `CLAUDE.md`, ADR-0012's and ADR-0013's column names (as pointers), and
+    `docs/operations.md`.
+  - Tests: the fresh-vs-migrated schema test for v8; every photo ID and history row survives
+    the migration; `PRAGMA foreign_key_list(photo_history)` names `photo_key`.
+- **Size:** M (mostly mechanical, but it touches every photo query).
