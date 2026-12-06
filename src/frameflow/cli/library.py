@@ -102,7 +102,7 @@ def set_link(args: argparse.Namespace, context: Context) -> int:
 
 def list_libraries(args: argparse.Namespace, context: Context) -> int:
     repository = LibraryRepository(context.connection())
-    counts = repository.photo_counts()
+    counts = repository.available_photo_counts()
     rows = [("ID", "NAME", "PROVIDER", "PHOTOS", "LINK")]
     for library in repository.list():
         rows.append(

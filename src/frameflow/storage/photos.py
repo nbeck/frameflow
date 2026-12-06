@@ -23,11 +23,8 @@ _PHOTO_COLUMNS = """
 # The ADR-0013 read rule, for one library. A row's kind is provider_asset_id: set only on
 # reference rows. Local rows: available AND attached (source_path NOT NULL). Reference rows:
 # available (their source_path is always NULL). A library holding both kinds returns both.
-_READ_RULE = """
-    library_id = ?
-    AND available = 1
-    AND (source_path IS NOT NULL OR provider_asset_id IS NOT NULL)
-"""
+AVAILABLE_RULE = "available = 1 AND (source_path IS NOT NULL OR provider_asset_id IS NOT NULL)"
+_READ_RULE = f"library_id = ? AND {AVAILABLE_RULE}"
 
 
 class PhotoConflictError(Exception):

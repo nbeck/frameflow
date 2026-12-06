@@ -211,7 +211,7 @@ def test_invalid_name_refused(cli: Cli, name: str) -> None:
         ("\n  \n", "no link given"),
         ("x" * 5000, "expected one link on stdin"),
         (f"{LINK}\n{NEW_LINK}\n", "expected one link on stdin"),
-        ("https://www.icloud.com/sharedalbum/#B0LINKTOKENSYNTH", "legacy"),
+        ("https://www.icloud.com/sharedalbum/#B0LINKTOKENSYNTH", "Public Website"),
     ],
 )
 def test_malformed_link_refused(cli: Cli, env: Env, stdin: str, message: str) -> None:
@@ -354,6 +354,35 @@ def test_list_output_has_no_token(cli: Cli, env: Env) -> None:
         "status degraded",
     ]
     _assert_no_secrets(result.text)
+
+
+def test_list_counts_only_available_photos_and_remove_counts_all(
+    cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B8: PHOTOS matches what a display can show; remove still names every row."""
+
+    _add_smiths(cli)
+    connection = sqlite3.connect(env.db)
+    for content_hash, asset, available in (("h1", "a1", 1), ("h2", "a2", 0)):
+        connection.execute(
+            """
+            INSERT INTO photos (library_id, content_hash, file_size, width, height, image_format,
+                                modified_at, provider_asset_id, available)
+            VALUES ('smiths', ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?, ?)
+            """,
+            (content_hash, asset, available),
+        )
+    connection.commit()
+    connection.close()
+
+    listed = cli("library", "list")
+    smiths = [line for line in listed.out.splitlines() if line.startswith("smiths")]
+    assert smiths[0].split()[4] == "1"
+
+    monkeypatch.setattr(builtins, "input", lambda _prompt="": "no")
+    removing = cli("library", "remove", "smiths", tty=True)
+    assert "This removes library smiths (Smith Family): 2 photos, 0 displays" in removing.out
+    assert removing.code == 1
 
 
 def test_missing_database_exits_3_and_creates_nothing(cli: Cli, env: Env) -> None:

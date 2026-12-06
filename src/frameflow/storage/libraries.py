@@ -8,6 +8,7 @@ from datetime import datetime
 
 from frameflow.domain import Library
 
+from .photos import AVAILABLE_RULE
 from .schema import DEFAULT_LIBRARY_ID
 
 _COLUMNS = """
@@ -131,6 +132,19 @@ class LibraryRepository:
         rows = self._connection.execute(
             "SELECT library_id, COUNT(*) FROM photos GROUP BY library_id"
         ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def available_photo_counts(self) -> dict[str, int]:
+        """Return the number of photos a display can show, per library ID (ADR-0013 read rule).
+
+        This is what /status counts. Libraries with none are absent.
+        """
+
+        query = (
+            f"SELECT library_id, COUNT(*) FROM photos WHERE {AVAILABLE_RULE} "  # noqa: S608
+            "GROUP BY library_id"
+        )
+        rows = self._connection.execute(query).fetchall()
         return {str(row[0]): int(row[1]) for row in rows}
 
     def display_count(self, library_id: str) -> int:

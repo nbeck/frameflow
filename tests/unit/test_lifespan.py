@@ -1,6 +1,7 @@
 """Tests for FastAPI lifespan SyncLoop wiring."""
 
 import base64
+import hashlib
 import logging
 import sqlite3
 from pathlib import Path
@@ -211,4 +212,94 @@ def test_lifespan_local_only_needs_no_key(
         pass
 
     assert "stored links verified" not in caplog.text
+    connection.close()
+
+
+# --- Display sources (RM4b) -----------------------------------------------------------
+
+_ENV_DISPLAY = "ENVDISPLAYSYNTH" + "e" * 32
+
+
+def _start_with_displays(
+    monkeypatch: pytest.MonkeyPatch, connection: sqlite3.Connection, display_tokens: str | None
+) -> None:
+    settings = Settings(
+        photo_library="/fake/photos",
+        link_key=SecretStr(_KEY_B64),
+        auth_disabled=False,
+        admin_token=SecretStr("ADMINSYNTH" + "a" * 32),
+        display_tokens=None if display_tokens is None else SecretStr(display_tokens),
+    )
+    monkeypatch.setattr("frameflow.api.app.load_settings", lambda: settings)
+    monkeypatch.setattr("frameflow.api.app.validate_settings", lambda s: None)
+    monkeypatch.setattr("frameflow.api.app.get_database_connection", lambda: connection)
+    monkeypatch.setattr("frameflow.api.app.get_display_image_cache", _cache_moving_nothing)
+
+
+def _add_table_display(connection: sqlite3.Connection, display_id: str) -> None:
+    connection.execute(
+        "INSERT INTO displays (display_id, library_id, token_sha256) VALUES (?, 'smiths', ?)",
+        (display_id, hashlib.sha256(display_id.encode()).hexdigest()),
+    )
+    connection.commit()
+
+
+@pytest.mark.integration
+def test_lifespan_refuses_a_display_id_in_both_sources(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R13: the error names the ID, never a token."""
+
+    connection = _reference_database(tmp_path)
+    _add_table_display(connection, "kitchen")
+    _start_with_displays(monkeypatch, connection, f"kitchen={_ENV_DISPLAY}")
+
+    with (
+        pytest.raises(ConfigurationError, match="'kitchen' is in both") as excinfo,
+        TestClient(app),
+    ):
+        pass
+    assert _ENV_DISPLAY not in str(excinfo.value)
+    connection.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("env_tokens", "table_ids", "line", "warns"),
+    [
+        pytest.param(None, [], "displays=0 (env=0, table=0)", True, id="none"),
+        pytest.param(f"kitchen={_ENV_DISPLAY}", [], "displays=1 (env=1, table=0)", False, id="env"),
+        pytest.param(None, ["smiths-hall"], "displays=1 (env=0, table=1)", False, id="table"),
+        pytest.param(
+            f"kitchen={_ENV_DISPLAY}",
+            ["smiths-hall", "smiths-den"],
+            "displays=3 (env=1, table=2)",
+            False,
+            id="both",
+        ),
+    ],
+)
+def test_lifespan_logs_display_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    env_tokens: str | None,
+    table_ids: list[str],
+    line: str,
+    warns: bool,
+) -> None:
+    """B9: one count line; the no-tokens warning only when both sources are empty."""
+
+    connection = _reference_database(tmp_path)
+    for display_id in table_ids:
+        _add_table_display(connection, display_id)
+    _start_with_displays(monkeypatch, connection, env_tokens)
+    caplog.set_level(logging.INFO)
+
+    with TestClient(app):
+        pass
+
+    assert f"auth=enabled {line}" in caplog.text
+    assert ("No display tokens configured" in caplog.text) is warns
+    assert _ENV_DISPLAY not in caplog.text
     connection.close()

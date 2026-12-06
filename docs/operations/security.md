@@ -174,7 +174,24 @@ without a terminal: `pbpaste | docker compose exec -T frameflow frameflow admin 
 `remove` without a terminal needs `--yes`. It deletes the library's photos, history and
 displays in one transaction, then its display cache. The `default` library cannot be added,
 changed or removed. `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps how many reference
-libraries exist.
+libraries exist. `library list` PHOTOS counts the photos a display can show, matching
+`/status`; `remove` counts every stored row. An older iCloud "Public Website" link
+(`www.icloud.com/sharedalbum/…`) is refused: ask the album owner to copy a fresh link from Photos.
+
+Displays of a reference library live in the displays table, which stores only the SHA-256 of
+each token. Displays of the `default` library stay in `FRAMEFLOW_DISPLAY_TOKENS`; a display ID
+may be in one place only, and startup fails if it is in both.
+
+```bash
+docker compose exec frameflow frameflow admin display add smiths-kitchen --library smiths   # prints the token once
+docker compose exec frameflow frameflow admin display list                                 # ID, library, created; never tokens
+docker compose exec frameflow frameflow admin display remove smiths-kitchen                # asks you to type the ID
+```
+
+`display add` prints the token once, after the display is stored; store it then, because it
+cannot be shown again. It refuses an ID already used in `FRAMEFLOW_DISPLAY_TOKENS` or the
+table, and `--library default`. To rotate a token, `remove` the display and `add` it again,
+then update the screen's URL. A removed token stops working on the next request.
 
 Exit codes: `0` success, `1` failure, `2` usage error, `3` configuration error (missing or
 malformed key, missing or wrong-version database).
