@@ -7,7 +7,7 @@ from pathlib import Path
 
 from frameflow.infrastructure.logging import get_logger
 
-from .migrations import migrate, set_schema_version
+from .migrations import get_schema_version, migrate, set_schema_version
 from .schema import SCHEMA_SQL, SCHEMA_VERSION
 
 _logger = get_logger("frameflow.storage")
@@ -31,6 +31,36 @@ def initialize_database(path: Path) -> sqlite3.Connection:
 
     _logger.debug("Database ready at %s (schema v%d)", path, SCHEMA_VERSION)
 
+    return connection
+
+
+class DatabaseUnavailableError(Exception):
+    """The database is missing or at another schema version. The message names the path."""
+
+
+def open_existing(path: Path, timeout: float = 10.0) -> sqlite3.Connection:
+    """Open an existing database for the operator CLI, without creating or migrating it.
+
+    Raises DatabaseUnavailableError if the file is missing or its schema version is not
+    SCHEMA_VERSION: a CLI must never migrate a live server's database.
+    """
+
+    if not path.is_file():
+        raise DatabaseUnavailableError(f"database not found: {path}")
+    uri = path.resolve().as_uri() + "?mode=rw"
+    connection = sqlite3.connect(uri, uri=True, timeout=timeout)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        version = get_schema_version(connection) if _has_schema(connection) else 0
+    except sqlite3.DatabaseError:
+        connection.close()
+        raise DatabaseUnavailableError(f"database could not be read: {path}") from None
+    if version != SCHEMA_VERSION:
+        connection.close()
+        raise DatabaseUnavailableError(
+            f"database schema v{version} does not match this FrameFlow (v{SCHEMA_VERSION}); "
+            "start the server once to migrate"
+        )
     return connection
 
 

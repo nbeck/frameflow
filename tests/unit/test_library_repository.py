@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from frameflow.domain import Library, is_valid_library_id
-from frameflow.storage import LibraryExistsError, LibraryRepository, initialize_database
+from frameflow.storage import (
+    LibraryExistsError,
+    LibraryLimitError,
+    LibraryRepository,
+    RemovalCounts,
+    initialize_database,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -95,34 +101,150 @@ def test_add_rejects_unknown_provider(connection: sqlite3.Connection) -> None:
         LibraryRepository(connection).add(_smiths(provider="dropbox"))
 
 
-def test_delete(connection: sqlite3.Connection) -> None:
+def _photo(connection: sqlite3.Connection, library_id: str, content_hash: str) -> None:
+    connection.execute(
+        """
+        INSERT INTO photos (library_id, source_path, content_hash, file_size, width, height,
+                            image_format, modified_at, provider_asset_id)
+        VALUES (?, NULL, ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?)
+        """,
+        (library_id, content_hash, content_hash),
+    )
+    connection.execute(
+        "INSERT INTO photo_history (photo_id, client_name) VALUES (?, 'synthetic')",
+        (content_hash,),
+    )
+
+
+def _display(connection: sqlite3.Connection, library_id: str, display_id: str) -> None:
+    connection.execute(
+        "INSERT INTO displays (display_id, library_id, token_sha256) VALUES (?, ?, ?)",
+        (display_id, library_id, display_id.ljust(64, "0")),
+    )
+
+
+def test_remove_with_data_deletes_photos_history_displays_and_row(
+    connection: sqlite3.Connection,
+) -> None:
     repository = LibraryRepository(connection)
     repository.add(_smiths())
+    repository.add(_smiths(id="joneses"))
+    _photo(connection, "smiths", "s1")
+    _photo(connection, "smiths", "s2")
+    _photo(connection, "joneses", "j1")
+    _display(connection, "smiths", "smiths-kitchen")
+    _display(connection, "joneses", "joneses-hall")
+    connection.commit()
 
-    assert repository.delete("smiths") is True
+    counts = repository.remove_with_data("smiths")
+
+    assert counts == RemovalCounts(photos=2, history=2, displays=1)
     assert repository.get("smiths") is None
-    assert repository.delete("smiths") is False
+    assert repository.photo_counts() == {"joneses": 1}
+    assert repository.display_count("smiths") == 0
+    assert repository.display_count("joneses") == 1
+    assert connection.execute("SELECT COUNT(*) FROM photo_history").fetchone() == (1,)
 
 
-def test_delete_default_is_refused(connection: sqlite3.Connection) -> None:
+def test_remove_with_data_missing_library_returns_none(connection: sqlite3.Connection) -> None:
+    assert LibraryRepository(connection).remove_with_data("smiths") is None
+    assert not connection.in_transaction
+
+
+def test_remove_with_data_default_is_refused(connection: sqlite3.Connection) -> None:
     with pytest.raises(ValueError, match="default"):
-        LibraryRepository(connection).delete("default")
+        LibraryRepository(connection).remove_with_data("default")
 
     assert LibraryRepository(connection).get("default") is not None
 
 
-def test_delete_cascades_to_displays(connection: sqlite3.Connection) -> None:
+def test_remove_with_data_rolls_back_on_failure(connection: sqlite3.Connection) -> None:
     repository = LibraryRepository(connection)
     repository.add(_smiths())
-    connection.execute(
-        "INSERT INTO displays (display_id, library_id, token_sha256) VALUES (?, ?, ?)",
-        ("smiths-kitchen", "smiths", "0" * 64),
-    )
+    _photo(connection, "smiths", "s1")
+    _display(connection, "smiths", "smiths-kitchen")
+    connection.execute("""
+        CREATE TRIGGER fail_library_delete BEFORE DELETE ON libraries
+        BEGIN SELECT RAISE(ABORT, 'boom'); END
+        """)
     connection.commit()
 
-    repository.delete("smiths")
+    with pytest.raises(sqlite3.IntegrityError, match="boom"):
+        repository.remove_with_data("smiths")
 
-    assert connection.execute("SELECT COUNT(*) FROM displays").fetchone() == (0,)
+    assert repository.get("smiths") is not None
+    assert repository.photo_counts() == {"smiths": 1}
+    assert repository.display_count("smiths") == 1
+    assert connection.execute("SELECT COUNT(*) FROM photo_history").fetchone() == (1,)
+
+
+def test_add_reference_counts_only_reference_libraries(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+
+    repository.add_reference(_smiths(), limit=1)
+
+    assert repository.count_reference() == 1
+    with pytest.raises(LibraryLimitError, match=r"\(1 of 1\)"):
+        repository.add_reference(_smiths(id="joneses"), limit=1)
+    assert repository.get("joneses") is None
+    assert not connection.in_transaction
+
+
+def test_add_reference_cap_zero_blocks_add(connection: sqlite3.Connection) -> None:
+    with pytest.raises(LibraryLimitError, match="FRAMEFLOW_MAX_REFERENCE_LIBRARIES"):
+        LibraryRepository(connection).add_reference(_smiths(), limit=0)
+
+
+def test_add_reference_duplicate_raises_exists(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+    repository.add_reference(_smiths(), limit=5)
+
+    with pytest.raises(LibraryExistsError):
+        repository.add_reference(_smiths(), limit=5)
+    assert not connection.in_transaction
+
+
+def test_add_reference_refuses_local(connection: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError, match="reference"):
+        LibraryRepository(connection).add_reference(_smiths(provider="local"), limit=5)
+
+
+def test_add_reference_stores_only_identity_and_link(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+    repository.add_reference(_smiths(), limit=5)
+
+    stored = repository.get("smiths")
+
+    assert stored is not None
+    assert stored.link_token_enc == "AQ==synthetic-ciphertext"  # noqa: S105 - synthetic
+    assert stored.status == "ok"
+    assert stored.status_detail is None
+    assert stored.provider_state is None
+    assert stored.last_synced_at is None
+
+
+def test_set_link_replaces_blob_and_resets_sync_state(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+    repository.add(_smiths())
+
+    assert repository.set_link("smiths", "AQ==new-synthetic-ciphertext") is True
+
+    stored = repository.get("smiths")
+    assert stored is not None
+    assert stored.link_token_enc == "AQ==new-synthetic-ciphertext"  # noqa: S105 - synthetic
+    assert stored.provider_state is None
+    assert stored.status == "ok"
+    assert stored.status_detail is None
+    assert stored.throttled_until is None
+    assert stored.last_synced_at is None
+
+
+def test_set_link_refuses_local_and_missing(connection: sqlite3.Connection) -> None:
+    repository = LibraryRepository(connection)
+
+    assert repository.set_link("default", "AQ==synthetic") is False
+    assert repository.set_link("smiths", "AQ==synthetic") is False
+    assert repository.get("default").link_token_enc is None  # type: ignore[union-attr]
 
 
 def test_link_token_enc_is_not_in_repr() -> None:

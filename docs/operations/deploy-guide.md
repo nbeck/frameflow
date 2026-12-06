@@ -202,6 +202,9 @@ KITCHEN=$(sed -n 's/^FRAMEFLOW_DISPLAY_TOKENS=kitchen=//p' ~/frameflow/frameflow
 
 (The second line assumes `kitchen` is the only display.)
 
+Reference libraries (shared albums) also need `FRAMEFLOW_LINK_KEY`; add it when you add the
+first one (see [Reference libraries](security.md#reference-libraries-link-key-and-operator-cli)).
+
 ## Compose file
 
 Copy the production example next to the configuration file:
@@ -587,6 +590,10 @@ docker compose exec frameflow python -c "import sqlite3; s = sqlite3.connect('/a
 docker compose cp frameflow:/app/data/backup.db ~/frameflow/backups/frameflow-$(date +%Y%m%d).db
 docker compose exec frameflow rm /app/data/backup.db
 ```
+
+If you use reference libraries, `frameflow.env` holds `FRAMEFLOW_LINK_KEY`: keep its backup
+apart from the database backups, since the database's stored links are useless without it
+(see [Reference libraries](security.md#reference-libraries-link-key-and-operator-cli)).
 
 Also back up `~/frameflow/frameflow.env`, `~/frameflow/compose.yml`,
 `~/.cloudflared/frameflow.yml` with its `<UUID>.json`, and the photo folder. See

@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from pydantic import SecretStr
+
 from .exceptions import ConfigurationError
 from .models import Settings
 
@@ -90,6 +92,29 @@ def validate_auth_settings(settings: Settings) -> None:
         raise ConfigurationError("FRAMEFLOW_ADMIN_TOKEN must not also be a display token")
 
 
+def link_key(settings: Settings) -> SecretStr | None:
+    """Return FRAMEFLOW_LINK_KEY, treating an empty value as unset."""
+
+    if settings.link_key is None or not settings.link_key.get_secret_value().strip():
+        return None
+    return settings.link_key
+
+
+def validate_link_key_setting(settings: Settings) -> None:
+    """Raise ConfigurationError if FRAMEFLOW_LINK_KEY is set but malformed (ADR-0014).
+
+    A malformed key is fatal even with no reference library, so a typo shows up on the next
+    restart rather than at the first library add.
+    """
+
+    # Imported here: frameflow.security imports frameflow.config.
+    from frameflow.security.link_crypto import decode_link_key
+
+    key = link_key(settings)
+    if key is not None:
+        decode_link_key(key)
+
+
 def validate_settings(settings: Settings) -> None:
     """Raise ConfigurationError if settings reference invalid paths or unusable tokens."""
 
@@ -114,3 +139,4 @@ def validate_settings(settings: Settings) -> None:
         raise ConfigurationError(f"Generated files path is not a directory: {generated}")
 
     validate_auth_settings(settings)
+    validate_link_key_setting(settings)

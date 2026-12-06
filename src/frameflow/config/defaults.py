@@ -17,3 +17,7 @@ DEFAULT_SYNC_ENABLED = False
 DEFAULT_SYNC_INTERVAL_SECONDS = 300
 
 DEFAULT_AUTH_DISABLED = False
+
+# ADR-0014. Counts reference libraries only; 0 blocks adding any (RM7 gives 0 its full
+# kill-switch meaning).
+DEFAULT_MAX_REFERENCE_LIBRARIES = 10

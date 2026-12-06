@@ -10,6 +10,7 @@ from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
 from frameflow.config import load_settings, parse_display_tokens, validate_settings
 from frameflow.infrastructure.logging import configure_logging, get_logger
+from frameflow.security.stored_links import verify_stored_links
 from frameflow.workers import SyncLoop
 from frameflow.workers.sync import get_shared_scheduler
 
@@ -38,6 +39,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "No display tokens configured: every display request will get 401 "
                 "(set FRAMEFLOW_DISPLAY_TOKENS)"
             )
+    # ADR-0014: fail closed before the first request if a stored link cannot be decrypted.
+    references = verify_stored_links(settings, get_database_connection())
+    if references:
+        _logger.info("reference libraries=%d, stored links verified", references)
     # Before the sync loop starts and before the first request (uvicorn serves none until
     # lifespan startup returns).
     moved = get_display_image_cache().move_legacy_files()

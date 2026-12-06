@@ -10,6 +10,7 @@ A backup should allow a user to restore FrameFlow without losing provider mappin
 - configuration
 - originals
 - provider credential recovery information
+- `FRAMEFLOW_LINK_KEY`, if reference libraries exist, stored apart from the database: without it, stored shared-album links must be re-entered
 
 ## Optional backup set
 
