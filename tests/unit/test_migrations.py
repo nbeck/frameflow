@@ -1,4 +1,5 @@
-"""Schema migrations: the v4 -> v5 -> v6 chain, the v6 photos rebuild, and the backup."""
+"""Schema migrations: the v4 -> v7 chain, the v6 photos rebuild, the v7 libraries step, and
+the backup."""
 
 import sqlite3
 from pathlib import Path
@@ -47,6 +48,13 @@ CREATE INDEX idx_photo_history_displayed_at ON photo_history(displayed_at);
 # v4: the same, without photos.available.
 _V4_SCHEMA = _V5_SCHEMA.replace("    available INTEGER NOT NULL DEFAULT 1,\n", "")
 
+# v6 (ADR-0012): source_path became nullable; nothing else changed.
+_V6_SCHEMA = _V5_SCHEMA.replace("source_path TEXT NOT NULL UNIQUE", "source_path TEXT UNIQUE")
+
+_OLD_SCHEMAS = [(_V6_SCHEMA, 6), (_V5_SCHEMA, 5), (_V4_SCHEMA, 4)]
+
+_V7_TABLES = {"libraries", "displays", "apple_pause"}
+
 
 def _create(path: Path, schema: str, version: int, photos: int = 4) -> None:
     """Create a database at an old schema version with photos and display history.
@@ -71,6 +79,9 @@ def _create(path: Path, schema: str, version: int, photos: int = 4) -> None:
                 (f"hash-{n}", client),
             )
     connection.execute("DELETE FROM photos WHERE id = ?", (photos,))
+    if version >= 6 and photos > 1:
+        # A detached photo (ADR-0012): no path, unavailable, history kept.
+        connection.execute("UPDATE photos SET source_path = NULL, available = 0 WHERE id = 1")
     connection.commit()
     connection.close()
 
@@ -87,21 +98,51 @@ def _snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple[object, ..
     }
 
 
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    return {str(row[0]) for row in rows.fetchall()}
+
+
 def _shape(connection: sqlite3.Connection) -> dict[str, object]:
-    """Columns and indexes of every table, for comparing two databases."""
+    """Columns, indexes and foreign keys of every table, for comparing two databases.
+
+    PRAGMA index_list only flags a partial index, so each named index's SQL is compared too:
+    it holds the WHERE clause. Table SQL is not compared, because ALTER TABLE ADD COLUMN
+    rewrites it differently from a fresh CREATE TABLE; PRAGMA table_info covers the columns.
+    """
 
     shape: dict[str, object] = {}
-    for table in ("schema_version", "photos", "photo_history"):
+    tables = (
+        "schema_version",
+        "photos",
+        "photo_history",
+        "libraries",
+        "displays",
+        "apple_pause",
+    )
+    for table in tables:
         shape[f"{table} columns"] = connection.execute(f"PRAGMA table_info({table})").fetchall()
         indexes = sorted(connection.execute(f"PRAGMA index_list({table})").fetchall())
         shape[f"{table} indexes"] = [
             (index[1:], connection.execute(f"PRAGMA index_info({index[1]})").fetchall())
             for index in indexes
         ]
+        shape[f"{table} foreign keys"] = connection.execute(
+            f"PRAGMA foreign_key_list({table})"
+        ).fetchall()
+    # Whitespace is normalized: older schemas wrote the same index on one line.
+    shape["index sql"] = [
+        (name, table, " ".join(str(sql).split()))
+        for name, table, sql in connection.execute(
+            "SELECT name, tbl_name, sql FROM sqlite_master"
+            " WHERE type = 'index' AND sql IS NOT NULL ORDER BY name"
+        )
+    ]
+    shape["tables"] = sorted(_tables(connection) - {"sqlite_sequence"})
     return shape
 
 
-@pytest.mark.parametrize(("schema", "version"), [(_V5_SCHEMA, 5), (_V4_SCHEMA, 4)])
+@pytest.mark.parametrize(("schema", "version"), _OLD_SCHEMAS)
 def test_migration_keeps_every_photo_id_and_history_row(
     tmp_path: Path, schema: str, version: int
 ) -> None:
@@ -119,10 +160,13 @@ def test_migration_keeps_every_photo_id_and_history_row(
     connection = initialize_database(path)
     try:
         after = _snapshot(connection)
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == 7
         assert [(row[0], row[2], row[3]) for row in after["photos"]] == photos_before
         assert len(after["photos"]) == 3
-        assert all(row[9] == 1 for row in after["photos"])
+        assert all(row[9] == (0 if row[2] is None else 1) for row in after["photos"])
+        assert connection.execute(
+            "SELECT COUNT(*) FROM photos WHERE provider_asset_id IS NOT NULL"
+        ).fetchone() == (0,)
         assert after["history"] == history_before
         assert len(after["history"]) == 6
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -181,7 +225,7 @@ def test_migration_keeps_sequence_when_every_photo_was_deleted(tmp_path: Path) -
         connection.close()
 
 
-@pytest.mark.parametrize(("schema", "version"), [(_V5_SCHEMA, 5), (_V4_SCHEMA, 4)])
+@pytest.mark.parametrize(("schema", "version"), _OLD_SCHEMAS)
 def test_fresh_database_matches_migrated_database(
     tmp_path: Path, schema: str, version: int
 ) -> None:
@@ -191,7 +235,7 @@ def test_fresh_database_matches_migrated_database(
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 6
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 7
     finally:
         migrated.close()
         fresh.close()
@@ -219,7 +263,7 @@ def test_each_step_stamps_its_own_version(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.undo()
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == 7
     finally:
         connection.close()
 
@@ -272,7 +316,7 @@ def test_existing_backup_is_never_overwritten(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == 7
     finally:
         connection.close()
 
@@ -282,8 +326,8 @@ def test_existing_backup_is_never_overwritten(tmp_path: Path) -> None:
 def test_no_backup_when_no_migration_runs(tmp_path: Path) -> None:
     path = tmp_path / "frameflow.db"
 
-    initialize_database(path).close()  # fresh database: created at v6
-    initialize_database(path).close()  # already at v6
+    initialize_database(path).close()  # fresh database: created at v7
+    initialize_database(path).close()  # already at v7
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["frameflow.db"]
 
@@ -296,5 +340,110 @@ def test_in_memory_database_migrates_without_backup() -> None:
 
     migrate(connection)
 
-    assert get_schema_version(connection) == 6
+    assert get_schema_version(connection) == 7
     connection.close()
+
+
+def _default_libraries(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
+    return connection.execute(
+        "SELECT id, name, provider, status, link_token_enc FROM libraries"
+    ).fetchall()
+
+
+def test_startup_migrates_v6_file_to_v7(tmp_path: Path) -> None:
+    """The real startup path: initialize_database on a v6 file with a detached photo.
+
+    Before v7, initialize_database ran SCHEMA_SQL before migrating. With the v7 index on
+    photos.provider_asset_id that would fail on a v6 file, and the backup would hold the new
+    tables. Only this path shows it.
+    """
+
+    path = tmp_path / "frameflow.db"
+    _create(path, _V6_SCHEMA, 6)
+    before = sqlite3.connect(path)
+    snapshot_before = _snapshot(before)
+    before.close()
+    assert any(row[2] is None for row in snapshot_before["photos"])  # the detached row
+
+    connection = initialize_database(path)
+    try:
+        assert get_schema_version(connection) == 7
+        assert _snapshot(connection) == snapshot_before
+        assert len(snapshot_before["history"]) == 6
+        assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        connection.close()
+
+    backup = sqlite3.connect(tmp_path / "frameflow.db.v6.bak")
+    try:
+        assert get_schema_version(backup) == 6
+        assert not _V7_TABLES & _tables(backup)
+        columns = {row[1] for row in backup.execute("PRAGMA table_info(photos)")}
+        assert "provider_asset_id" not in columns
+        assert _snapshot(backup) == snapshot_before
+    finally:
+        backup.close()
+
+
+@pytest.mark.parametrize(("schema", "version"), _OLD_SCHEMAS)
+def test_default_library_exists_after_migration(tmp_path: Path, schema: str, version: int) -> None:
+    path = tmp_path / "frameflow.db"
+    _create(path, schema, version)
+
+    connection = initialize_database(path)
+    try:
+        assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
+    finally:
+        connection.close()
+
+
+def test_default_library_exists_after_fresh_create(tmp_path: Path) -> None:
+    connection = initialize_database(tmp_path / "frameflow.db")
+    try:
+        assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("migrated", [True, False])
+def test_reopening_does_not_duplicate_default_library(tmp_path: Path, migrated: bool) -> None:
+    path = tmp_path / "frameflow.db"
+    if migrated:
+        _create(path, _V6_SCHEMA, 6)
+
+    for _ in range(3):
+        initialize_database(path).close()
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM libraries").fetchone() == (1,)
+    finally:
+        connection.close()
+
+
+def test_v7_step_rolls_back_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "frameflow.db"
+    _create(path, _V6_SCHEMA, 6)
+    # Fail on the last statement of the step, after the tables and the column were added.
+    monkeypatch.setattr(migrations, "DEFAULT_LIBRARY_SQL", "INSERT INTO no_such_table VALUES (1)")
+
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+            migrate(connection)
+        assert get_schema_version(connection) == 6
+        assert not _V7_TABLES & _tables(connection)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(photos)")}
+        assert "provider_asset_id" not in columns
+    finally:
+        connection.close()
+
+    monkeypatch.undo()
+    connection = initialize_database(path)
+    try:
+        assert get_schema_version(connection) == 7
+        assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
+    finally:
+        connection.close()

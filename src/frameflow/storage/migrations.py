@@ -8,9 +8,33 @@ from pathlib import Path
 
 from frameflow.infrastructure.logging import get_logger
 
-from .schema import PHOTOS_INDEXES_SQL, PHOTOS_TABLE_COLUMNS, SCHEMA_VERSION
+from .schema import (
+    DEFAULT_LIBRARY_SQL,
+    LIBRARIES_TABLES_SQL,
+    PHOTOS_INDEXES_SQL,
+    PHOTOS_PROVIDER_ASSET_INDEX_SQL,
+    SCHEMA_VERSION,
+)
 
 _logger = get_logger("frameflow.storage")
+
+# The photos columns as shipped at v6, frozen for the v5 -> v6 rebuild. PHOTOS_TABLE_COLUMNS
+# has moved on (v7 appends provider_asset_id), and each step must build the schema of the
+# version it stamps.
+_V6_PHOTOS_COLUMNS = """
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    library_id TEXT NOT NULL,
+    source_path TEXT UNIQUE,
+    content_hash TEXT NOT NULL UNIQUE,
+    file_size INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    image_format TEXT NOT NULL,
+    modified_at TEXT NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+"""
 
 # The v5 -> v6 copy names every column, because a database that came from v4 has
 # `available` last (added by ALTER TABLE), not in schema order.
@@ -107,13 +131,11 @@ def _make_source_path_nullable(connection: sqlite3.Connection) -> None:
         sequence = connection.execute(
             "SELECT seq FROM sqlite_sequence WHERE name = 'photos'"
         ).fetchone()
-        connection.execute(f"CREATE TABLE photos_new ({PHOTOS_TABLE_COLUMNS})")
+        connection.execute(f"CREATE TABLE photos_new ({_V6_PHOTOS_COLUMNS})")
         connection.execute(_COPY_PHOTOS_SQL)
         connection.execute("DROP TABLE photos")
         connection.execute("ALTER TABLE photos_new RENAME TO photos")
-        for statement in PHOTOS_INDEXES_SQL.split(";"):
-            if statement.strip():
-                connection.execute(statement)
+        _execute_statements(connection, PHOTOS_INDEXES_SQL)
         if sequence is not None:
             _restore_sequence(connection, int(sequence[0]))
 
@@ -126,6 +148,34 @@ def _make_source_path_nullable(connection: sqlite3.Connection) -> None:
         raise
     finally:
         connection.execute("PRAGMA foreign_keys = ON")
+
+
+def _add_libraries(connection: sqlite3.Connection) -> None:
+    """v6 -> v7: libraries, displays, the Apple pause and photos.provider_asset_id (ADR-0014).
+
+    Python's sqlite3 does not open a transaction before DDL, so the step opens one itself and
+    leaves it open: migrate() stamps v7 and commits, so the step and its stamp land together
+    and an interrupted step leaves the database at v6.
+    """
+
+    connection.commit()
+    connection.execute("BEGIN")
+    try:
+        _execute_statements(connection, LIBRARIES_TABLES_SQL)
+        connection.execute("ALTER TABLE photos ADD COLUMN provider_asset_id TEXT")
+        connection.execute(PHOTOS_PROVIDER_ASSET_INDEX_SQL)
+        connection.execute(DEFAULT_LIBRARY_SQL)
+    except BaseException:
+        connection.rollback()
+        raise
+
+
+def _execute_statements(connection: sqlite3.Connection, script: str) -> None:
+    """Run each statement of a script without executescript, which would commit first."""
+
+    for statement in script.split(";"):
+        if statement.strip():
+            connection.execute(statement)
 
 
 def _restore_sequence(connection: sqlite3.Connection, sequence: int) -> None:
@@ -141,6 +191,7 @@ def _restore_sequence(connection: sqlite3.Connection, sequence: int) -> None:
 _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     4: _add_available_column,
     5: _make_source_path_nullable,
+    6: _add_libraries,
 }
 
 

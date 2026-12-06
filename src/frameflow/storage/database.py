@@ -20,11 +20,24 @@ def initialize_database(path: Path) -> sqlite3.Connection:
 
     connection = sqlite3.connect(path, check_same_thread=False)
     connection.execute("PRAGMA foreign_keys = ON")
+    # An existing database is migrated before SCHEMA_SQL runs: SCHEMA_SQL describes the
+    # latest schema (for example an index on a column a step has yet to add), and the
+    # pre-migration backup must hold the old schema only.
+    if _has_schema(connection):
+        migrate(connection)
     connection.executescript(SCHEMA_SQL)
-    migrate(connection)
     set_schema_version(connection)
     connection.commit()
 
     _logger.debug("Database ready at %s (schema v%d)", path, SCHEMA_VERSION)
 
     return connection
+
+
+def _has_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if the database already has a schema_version table."""
+
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    return row is not None

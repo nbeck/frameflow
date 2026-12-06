@@ -2,18 +2,48 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+
+# A library ID is a short operator-chosen slug, also used in cache paths (ADR-0014).
+LIBRARY_ID_PATTERN = re.compile(r"[a-z0-9-]{1,32}")
+
+
+def is_valid_library_id(library_id: str) -> bool:
+    """Return True if library_id matches ^[a-z0-9-]{1,32}$ (ADR-0014).
+
+    fullmatch, not match with $: Python's $ also matches before a trailing newline.
+    """
+
+    return LIBRARY_ID_PATTERN.fullmatch(library_id) is not None
 
 
 @dataclass(frozen=True)
 class Library:
-    """A photo library managed by FrameFlow."""
+    """One photo source that displays rotate through (ADR-0014).
+
+    provider is "local", "ck" or "ss"; status is "ok", "degraded", "revoked" or "throttled".
+    link_token_enc is the encrypted album link token (base64), None for a local library. It
+    is left out of repr so it never reaches a log line. provider_state is JSON text.
+    """
 
     id: str
     name: str
-    root_path: Path
+    provider: str
+    status: str = "ok"
+    status_detail: str | None = None
+    link_token_enc: str | None = field(default=None, repr=False)
+    provider_state: str | None = None
+    throttled_until: datetime | None = None
+    last_synced_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not is_valid_library_id(self.id):
+            raise ValueError(f"Invalid library ID {self.id!r}: must match ^[a-z0-9-]{{1,32}}$")
 
 
 @dataclass(frozen=True)

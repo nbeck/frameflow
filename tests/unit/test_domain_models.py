@@ -5,11 +5,13 @@ from frameflow.domain import Album, Client, DisplayEvent, Library, Photo
 
 
 def test_library_model() -> None:
-    library = Library(id="library-1", name="Family Photos", root_path=Path("/photos"))
+    library = Library(id="library-1", name="Family Photos", provider="local")
 
     assert library.id == "library-1"
     assert library.name == "Family Photos"
-    assert library.root_path == Path("/photos")
+    assert library.provider == "local"
+    assert library.status == "ok"
+    assert library.link_token_enc is None
 
 
 def test_album_model() -> None:
