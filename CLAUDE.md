@@ -138,10 +138,10 @@ Architectural decisions are recorded in `adr/`. Write an ADR before implementing
 
 Treat these as settled unless explicitly told otherwise:
 
-- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id == content_hash` for the photo's whole life (ADR-0012).
+- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id == content_hash` for the photo's whole life (ADR-0012). This applies to the `local` provider. Reference providers use provider-scoped identity (ADR-0013).
 - A stored row's `content_hash` is never rewritten. New content at a stored path is a new photo; the old row is detached (`source_path = NULL`, `available = 0`) if it has display history, and deleted otherwise (ADR-0012).
 - SQLite `photos.id` is an internal surrogate key only.
-- `source_path` is a nullable, unique attribute: where a photo currently lives. Sync first frees the path from any row holding different content, then moves the row that holds this content onto the path, else inserts (ADR-0012). Repository reads (`list_all`, `list_paths`, `get_by_id`, `delete_missing`) ignore detached rows; `Photo.source_path` stays non-optional.
+- `source_path` is a nullable, unique attribute: where a photo currently lives. Sync first frees the path from any row holding different content, then moves the row that holds this content onto the path, else inserts (ADR-0012). Repository reads (`list_all`, `list_paths`, `get_by_id`, `delete_missing`) ignore detached rows. For local rows, `source_path` is required. Reference rows have no path (ADR-0013).
 - Schema migrations are chained steps in `storage/migrations.py` (`_STEPS`), each stamping its own version. Before the first step runs, the database is backed up to `<db>.v<old version>.bak` (never overwritten). Migrations are forward-only; rollback = restore that backup and the previous image together.
 - API routes remain thin.
 - `PhotoService` owns orchestration.

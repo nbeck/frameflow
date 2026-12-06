@@ -1,0 +1,228 @@
+# ADR-0013: Provider-Scoped Photo Identity
+
+- Status: Accepted
+- Date: 2026-12-05
+- Amends: ADR-0012 (identity rule, rule 2 wording, and the detached-row rule)
+
+## Context
+
+FrameFlow will show photos from iCloud Shared Albums without storing their originals
+("reference mode", ADR-0014). The server keeps IDs and metadata. It asks iCloud for a fresh
+download URL only when it has to render a display JPEG.
+
+ADR-0012 defines identity for the local folder provider:
+
+- `Photo.id` is the SHA-256 of the file's bytes, stored as `photos.content_hash`, for the
+  photo's whole life.
+- A stored row's content hash is never rewritten.
+- `source_path IS NULL` means a photo is detached. Repository reads ignore detached rows,
+  so `Photo.source_path` stays non-optional.
+
+None of this works for a photo FrameFlow never downloads in full:
+
+- There are no original bytes to hash.
+- There is no `source_path`, so every reference row would look detached.
+
+What the iCloud research (spike 2, 2026-12-05) found about OS 27 share links:
+
+| Finding | Tag |
+|---|---|
+| Each photo is a `CPLMaster` record (image and renditions) plus a `CPLAsset` record (album entry, dates, orientation) that points to its master. | Verified |
+| The `CPLMaster` record name is a 28-character base64-like string. For 8 of 8 photos it is equal to the record's `resOriginalFingerprint`. | Verified |
+| Record names, change tags, rendition checksums and the sync token were identical across two full listings 11.4 minutes apart. | Verified |
+| The record name is a fingerprint of the original's content: the same image gives the same name, and different content gives a new name. | Inferred. Apple does not document it. |
+| Rendition checksums (`fileChecksum`) are opaque. They are not SHA-1 or SHA-256 of the bytes. | Verified |
+| Signed download URLs expire about 15 minutes after they are issued, then return `410 Gone`. | Verified |
+
+## Decision
+
+### 1. Local identity is unchanged
+
+For the `local` provider, ADR-0012 stands as written:
+
+- `Photo.id` is the SHA-256 of the file.
+- The sync rules are unchanged: free the path, reattach by hash, otherwise insert.
+- The detached rule (`source_path = NULL`) is unchanged.
+- Beck Family stays on the local folder, so its IDs and display history do not move.
+
+### 2. Reference identity comes from (provider, library, provider asset ID)
+
+For a reference provider, `Photo.id` is a deterministic string built from three parts:
+
+- `provider`: a short fixed name, for example `ck` for OS 27 CloudKit share links. A later
+  legacy "Public Website" adapter would use `ss`.
+- `library_id`: the FrameFlow library the photo belongs to (ADR-0014).
+- `provider_asset_id`: the provider's stable asset ID. For `ck` it is the `CPLMaster` record
+  name.
+
+**Cache-safe form:** `<provider>-<sha256 hex of "<provider>\n<library_id>\n<provider_asset_id>">`.
+
+- Example shape: `ck-3f9a…` (3 + 64 characters).
+- The record name contains `/` and `+`, which cannot appear in file names or URL paths.
+- Hashing gives a fixed-length ID made only of `[a-z0-9-]`. It also keeps the provider's raw
+  ID out of URLs, logs and cache paths.
+- The display cache keys on `Photo.id`: today `display/…/{id[:2]}/{id}.jpg`. With the prefix,
+  `id[:2]` would always be `ck`. ADR-0014 adds a per-library directory, and the shard uses
+  the hash part.
+- The prefix keeps a reference ID from ever colliding with a 64-hex-character local ID.
+
+The raw `provider_asset_id` is stored in its own column. The repository uses that column to
+match rows during sync. `Photo.id` is the identity that history and the cache use.
+
+### 3. The provider asset ID is treated as a content fingerprint
+
+FrameFlow relies on these behaviors of the provider asset ID within one library:
+
+- **The same photo keeps the same ID.** Verified across two listings 11.4 minutes apart.
+- **Edited or different content gets a new ID.** Inferred, because the ID equals
+  `resOriginalFingerprint`. Apple does not document this, and no edit has been tested.
+
+If either assumption turns out to be false, the failure is contained to that library:
+
+- **An edit keeps its old ID.** The display JPEG is stale. The sync must also compare the
+  rendition's `fileChecksum` and change tag, and re-render when either changes. This is
+  cheap, because sync already receives both.
+- **An ID changes without a content change.** The photo appears to be new, and its display
+  history restarts. That costs fairness in rotation, not correctness.
+
+The contract tests for the provider record this assumption as an explicit fixture case:
+"same fingerprint in two listings means same photo".
+
+No separate spike tests an edit before the build (Nate, 2026-12-05). The fingerprint stays
+Inferred, and containment is the checksum and change-tag re-render plus the anomaly guard
+(see "Consequences"). The first real edit is checked after RM5 merges: Nate edits one photo
+in the FrameFlow Test album (a crop or a filter) and waits one sync. The result is recorded
+below.
+
+#### Edit check (recorded after RM5)
+
+| Question | Result |
+|---|---|
+| Did the edited photo's provider asset ID change? | Not yet checked |
+| Was the cached display JPEG re-rendered? | Not yet checked |
+| Was the photo's display history kept? | Not yet checked |
+
+If the ID changes on edit, the photo restarts its history, as for an edited local photo
+(ADR-0012). If the ID stays the same, the checksum rule re-renders the JPEG and history is
+kept. Either outcome is acceptable. The record turns "Inferred" into a tested fact.
+
+### 4. A stored provider asset ID is never rewritten
+
+This is ADR-0012 rule 2, restated for reference rows:
+
+- A stored row's `provider_asset_id`, and so its `Photo.id`, never changes.
+- A new provider asset ID is a new photo, with a new row and no history.
+- Sync matches rows by `(library_id, provider_asset_id)` and never by position, file name or
+  date.
+
+### 5. Reference rows have an explicit available / removed rule
+
+For reference rows, `source_path` is always `NULL`. It no longer marks detached rows.
+Instead:
+
+- **Present.** The asset is in the latest listing: `available = 1`.
+- **Removed from the album.** The listing marks it deleted, or a full re-list no longer
+  contains it:
+  - if the row has display history, set `available = 0` and keep the row;
+  - otherwise delete it.
+  - Either way, delete its cached display JPEG (ADR-0014, purge rules).
+- **Reappears.** The same `provider_asset_id` shows up again: set `available = 1` again, and
+  its history is still there.
+- **Temporary fetch failures are not stored.** Examples: a `410` after re-lookup, a decode
+  error, or throttling. They go into an in-memory failure set like today's
+  `DisplayFailures`, so one bad request cannot make a photo permanently unavailable.
+
+Repository reads select rows by provider kind:
+
+- **Local rows:** `available = 1 AND source_path IS NOT NULL`. This is today's rule.
+- **Reference rows:** `available = 1`.
+
+The domain model expresses where a photo lives as a source value: a local path, or a
+provider reference. `Photo.source_path` is no longer a non-optional field on every photo.
+
+### 6. No cross-provider merging
+
+- A photo from the local folder (SHA-256 identity) and the same photo from a shared album
+  (fingerprint identity) are two different photos, each with its own history.
+- FrameFlow never tries to prove two IDs are the same image. Proving it would mean
+  downloading every original, which is the cost this decision exists to avoid.
+
+### 7. Per-library namespaces
+
+- `Photo.id` includes `library_id`. The same iCloud photo shared into two families' albums
+  is two photos, one per library.
+- This keeps tenants isolated. It also avoids revealing that two families share a photo.
+- Uniqueness rules are scoped by library: `(library_id, provider_asset_id)` is unique for
+  reference rows.
+
+### Where `Photo.id` is stored
+
+- `photo_history.photo_id` references `photos(content_hash)` today. Reference rows store
+  their `Photo.id` in that same column, so history needs no change.
+- Renaming the column (for example to `photo_key`) is deferred. It would touch every query
+  and the history foreign key for no behavior change. It is tracked as known tech debt in
+  the build plan (`docs/roadmap/reference-mode.md`).
+- The schema step (v7) is specified in the build plan, not here.
+
+### Changes to ADR-0012's text (applied on acceptance, 2026-12-05)
+
+ADR-0012's header was updated and pointers were added, matching how ADR-0010 records
+ADR-0011's amendments. ADR-0012's body was not otherwise rewritten:
+
+- Status line: `Accepted (issues #116, #117). Identity, rule 2 wording and the detached rule
+  amended by ADR-0013 for reference providers.`
+- After the first paragraph of "Decision", add: "This applies to the `local` provider.
+  Reference providers use provider-scoped identity (ADR-0013)."
+- In "Consequences of the rules", replace "`Photo.source_path` stays non-optional in the
+  domain" with: "For local rows, `source_path` is required. Reference rows have no path
+  (ADR-0013)."
+- `CLAUDE.md`, "Established Architectural Decisions": the same two qualifications.
+- `adr/README.md`: this ADR is listed in the index.
+
+## Consequences
+
+- **Easier:**
+  - Reference photos get stable identity, rotation history and display JPEG caching with
+    no bytes downloaded at sync time.
+  - A photo is downloaded only when its display JPEG has to be rendered.
+  - Local photos are unaffected.
+- **Harder:**
+  - Two identity schemes live side by side, and every repository read must handle both
+    kinds of row.
+  - `Photo.source_path` stops being universal. Code that assumes it exists must move to the
+    source value: the serve loop, `DisplayImageCache._render`, `/photos/next` and
+    `/photos/{id}/thumbnail`.
+- **Accepted risk:**
+  - Identity rests on an undocumented Apple behavior: the record name being a content
+    fingerprint.
+  - Rule 3 bounds the damage: a stale JPEG, or a lost history for one library.
+  - A provider-side ID scheme change would show up in sync as "everything removed,
+    everything new". The sync worker must treat a listing that replaces more than half of a
+    library as an anomaly, log it, and hold the change until the operator runs
+    `frameflow admin library accept-sync <slug>`, rather than delete history. The 50%
+    threshold and the hold were confirmed by Nate on 2026-12-05.
+- **Deferred:**
+  - Legacy album identity: the `photoGuid` from sharedstreams. The `ss` prefix is reserved
+    for it.
+  - Videos and Live Photos.
+  - Renaming `content_hash` (known tech debt in the build plan).
+  - Merging a family's history if it later moves between providers.
+
+## Rejected alternatives
+
+- **Hash every rendition at sync time** and keep SHA-256 identity everywhere. This needs a
+  full download of every photo on every new listing: about 3,000 × 1 MB per family. That is
+  the traffic and the Apple request budget the design exists to avoid. It would also tie
+  identity to whichever rendition Apple serves, which can change without the content
+  changing.
+- **Use the `CPLAsset` UUID as the ID.** It identifies the album entry, not the image. The
+  same image added twice would be two photos, and the UUID says nothing about content.
+- **Use the raw record name as `Photo.id`.** It contains `/` and `+`, which are unsafe in
+  file names and URL paths. It carries no provider or library, so two families sharing a
+  photo would collide.
+- **Store signed URLs and serve from them.** The URLs expire about 15 minutes after they are
+  issued and return `410 Gone`. They are credentials for the bytes, and storing them adds
+  only a cache that is always stale.
+- **302-redirect displays to Apple's URLs.** Apple's JPEG renditions carry GPS and EXIF.
+  The URL expires in about 15 minutes, skips the 1920 px fit, and puts Apple's signed URL in
+  the display's hands. ADR-0014 serves from FrameFlow's own cache instead.

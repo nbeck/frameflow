@@ -1,6 +1,7 @@
 # ADR-0011: Display and Admin Tokens
 
-- Status: Accepted (issue #105)
+- Status: Accepted (issue #105). Token storage for reference-library displays amended
+  by ADR-0014.
 - Date: 2026-11-29
 - Amends: ADR-0010 (the "Security posture" section and the thumbnail `Cache-Control` value)
 
@@ -117,6 +118,10 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 No `displays` table and no hashed storage. The secrets already live in plain text in `.env`
 or in the container environment, so hashing them in memory adds nothing at this scale. A
 database-backed token store is deferred until tokens must change at runtime.
+
+Amended by ADR-0014: displays for reference libraries are stored in a `displays` table that
+holds only each token's SHA-256 and the display's library. The operator CLI adds them at
+runtime. `FRAMEFLOW_DISPLAY_TOKENS` still configures displays for the `default` library.
 
 ### Comparison
 
@@ -266,7 +271,9 @@ gap on one display is acceptable at home scale.
   proxies, DAKboard) will hold it. Display tokens are scoped to read-only display delivery for
   one display, and they are rotated by editing settings and restarting.
 - ADR-0010's "UUID display ID as obscurity" guidance is retired. Friendly IDs are fine now.
-- Deferred: overlap rotation, hashed or database-backed tokens, rate limiting or lockout
+- Deferred: overlap rotation, hashed or database-backed tokens for
+  `FRAMEFLOW_DISPLAY_TOKENS` displays (reference-library displays use the hashed table from
+  ADR-0014), rate limiting or lockout
   (impractical to brute-force 192+ bits; Cloudflare rate limiting can be added at the edge),
   hiding `/docs`, real client IPs behind the tunnel (`CF-Connecting-IP`), and removing
   `/photos/next`.
