@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from frameflow.api.dependencies import get_database_connection
+from frameflow.api.dependencies import get_database_connection, get_display_image_cache
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
 from frameflow.config import load_settings, parse_display_tokens, validate_settings
@@ -38,6 +38,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "No display tokens configured: every display request will get 401 "
                 "(set FRAMEFLOW_DISPLAY_TOKENS)"
             )
+    # Before the sync loop starts and before the first request (uvicorn serves none until
+    # lifespan startup returns).
+    moved = get_display_image_cache().move_legacy_files()
+    if moved:
+        _logger.info("Display cache moved to per-library folders: moved=%d", moved)
     sync_loop: SyncLoop | None = None
     if settings.sync_enabled:
         scheduler = get_shared_scheduler(settings, get_database_connection())
