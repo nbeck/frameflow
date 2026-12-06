@@ -1,0 +1,5 @@
+{
+  "serverErrorCode": "TRY_AGAIN_LATER",
+  "retryAfter": 60,
+  "reason": "synthetic"
+}

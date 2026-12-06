@@ -1,0 +1,5 @@
+{
+  "uuid": "00000000-0000-0000-0000-000000000000",
+  "serverErrorCode": "AUTHENTICATION_FAILED",
+  "reason": "synthetic: public anonymous access token expired"
+}

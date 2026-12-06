@@ -1,0 +1,33 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "SynthMaster0001+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-1b",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0001+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1577923200000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0001-Original", "size": 100001, "referenceChecksum": "SYNTHREF-0001-Original", "wrappingKey": "SYNTHWRAP-0001-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0001-JPEGMed-v2", "size": 100001, "referenceChecksum": "SYNTHREF-0001-JPEGMed", "wrappingKey": "SYNTHWRAP-0001-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0001-JPEGLarge", "size": 100001, "referenceChecksum": "SYNTHREF-0001-JPEGLarge", "wrappingKey": "SYNTHWRAP-0001-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-4",
+      "moreComing": false
+    }
+  ]
+}

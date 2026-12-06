@@ -1,0 +1,19 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "SynthMaster0002+AAAAAAAA/AAA",
+          "deleted": true
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-00000000003e",
+          "deleted": true
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-5",
+      "moreComing": false
+    }
+  ]
+}

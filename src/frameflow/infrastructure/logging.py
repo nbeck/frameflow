@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Iterable
+from urllib.parse import quote, quote_plus
 
 _LOGGING_CONFIGURED = False
 _DEFAULT_LOG_LEVEL = "INFO"
@@ -14,12 +16,41 @@ _LOG_LEVEL_ENV_VAR = "FRAMEFLOW_LOG_LEVEL"
 # uvicorn's access logger logs the request path with its query string (ADR-0011).
 _ACCESS_LOGGER_NAME = "uvicorn.access"
 _TOKEN_QUERY_VALUE = re.compile(r"([?&]token=)[^&#\s\"]*", re.IGNORECASE)
+_URL = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_SECRET_QUERY_VALUE = re.compile(
+    r"([?&](?:publicAccessAuthToken|sharing_url_key)=)[^&#\s\"]*", re.IGNORECASE
+)
+_MIN_SECRET_LENGTH = 8
 
 
 def redact_tokens(text: str) -> str:
     """Replace the value of every token query parameter in text with REDACTED."""
 
     return _TOKEN_QUERY_VALUE.sub(r"\1REDACTED", text)
+
+
+def _redact_url(match: re.Match[str]) -> str:
+    url = match.group(0)
+    return "<redacted-url>" if "?" in url or "${f}" in url else url
+
+
+def redact_secrets(text: str, secrets: Iterable[str | None]) -> str:
+    """Remove known secrets and signed URLs from text (ADR-0014, "Redacted in errors").
+
+    - Every http(s) URL with a query string or a "${f}" placeholder becomes "<redacted-url>".
+      URLs go first: a "<redacted>" inserted earlier would end the URL match early.
+    - Every known secret of 8 or more characters, and its percent-encoded forms, becomes
+      "<redacted>". Shorter strings are left alone, so a short value cannot blank out text.
+    - Then the values of token=, publicAccessAuthToken= and sharing_url_key= query
+      parameters become REDACTED, for URL fragments with no scheme.
+    """
+
+    text = _URL.sub(_redact_url, text)
+    known = {secret for secret in secrets if secret and len(secret) >= _MIN_SECRET_LENGTH}
+    for secret in sorted(known, key=len, reverse=True):
+        for form in {secret, quote(secret, safe=""), quote_plus(secret, safe="")}:
+            text = text.replace(form, "<redacted>")
+    return redact_tokens(_SECRET_QUERY_VALUE.sub(r"\1REDACTED", text))
 
 
 class RedactTokenFilter(logging.Filter):

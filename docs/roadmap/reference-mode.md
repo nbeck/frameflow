@@ -156,6 +156,7 @@ unit and integration tests.
   - the anonymous token kept in memory and renewed after about 18 minutes;
   - rendition choice: `resJPEGMed`, else `resJPEGLarge`, else the original;
   - videos and Live Photo video parts are skipped and counted.
+  - a Live Photo's still image is kept and shown as a normal photo (ADR-0014, 2026-12-06).
 - Redaction: one helper strips the link token, the anonymous token and signed URLs from every
   log line and exception message.
 - `Throttled` carries `retryAfter`. Honoring it is RM5 (in memory) and RM7 (persisted).
@@ -417,7 +418,7 @@ Plus:
 
 ## Out of scope
 
-- Videos and Live Photos.
+- Videos and the video part of Live Photos; a Live Photo's still image is shown as a normal photo (ADR-0014, 2026-12-06).
 - Legacy "Public Website" albums (`ss` provider).
 - Per-family admin, logins or self-service.
 - Paid tiers, public signup and billing.

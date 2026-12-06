@@ -1,0 +1,302 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "synth-library-info",
+          "recordType": "CPLLibraryInfo",
+          "recordChangeTag": "synth-tag-other",
+          "fields": {
+            "photosCount": {"value": 7, "type": "INT64"},
+            "videosCount": {"value": 0, "type": "INT64"},
+            "irisCount": {"value": 0, "type": "INT64"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0001+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-1",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0001+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1577923200000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0001-Original", "size": 100001, "referenceChecksum": "SYNTHREF-0001-Original", "wrappingKey": "SYNTHWRAP-0001-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0001-JPEGMed", "size": 100001, "referenceChecksum": "SYNTHREF-0001-JPEGMed", "wrappingKey": "SYNTHWRAP-0001-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0001-JPEGLarge", "size": 100001, "referenceChecksum": "SYNTHREF-0001-JPEGLarge", "wrappingKey": "SYNTHWRAP-0001-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0001-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000001",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e1",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0001+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586563200000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0002+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-2",
+          "fields": {
+            "resOriginalFileType": {"value": "public.png", "type": "STRING"},
+            "itemType": {"value": "public.png", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0002+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578009600000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0002-Original", "size": 100002, "referenceChecksum": "SYNTHREF-0002-Original", "wrappingKey": "SYNTHWRAP-0002-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0002-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0002-JPEGLarge", "size": 100002, "referenceChecksum": "SYNTHREF-0002-JPEGLarge", "wrappingKey": "SYNTHWRAP-0002-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0002-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000002",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e2",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0002+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586649600000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0003+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-3",
+          "fields": {
+            "resOriginalFileType": {"value": "public.jpeg", "type": "STRING"},
+            "itemType": {"value": "public.jpeg", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthFingerprintMismatch0003", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578096000000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0003-Original", "size": 100003, "referenceChecksum": "SYNTHREF-0003-Original", "wrappingKey": "SYNTHWRAP-0003-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0003-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000003",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e3",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0003+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586736000000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0004+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-4",
+          "fields": {
+            "resOriginalFileType": {"value": "com.apple.quicktime-movie", "type": "STRING"},
+            "itemType": {"value": "com.apple.quicktime-movie", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0004+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578182400000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0004-Original", "size": 100004, "referenceChecksum": "SYNTHREF-0004-Original", "wrappingKey": "SYNTHWRAP-0004-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0004-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000004",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e4",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0004+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586822400000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0005+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-5",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0005+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578268800000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0005-Original", "size": 100005, "referenceChecksum": "SYNTHREF-0005-Original", "wrappingKey": "SYNTHWRAP-0005-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0005-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0005-JPEGMed", "size": 100005, "referenceChecksum": "SYNTHREF-0005-JPEGMed", "wrappingKey": "SYNTHWRAP-0005-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0005-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0005-JPEGLarge", "size": 100005, "referenceChecksum": "SYNTHREF-0005-JPEGLarge", "wrappingKey": "SYNTHWRAP-0005-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0005-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resOriginalVidComplRes": {"value": {"fileChecksum": "SYNTHCHK-0005-VidCompl", "size": 100005, "referenceChecksum": "SYNTHREF-0005-VidCompl", "wrappingKey": "SYNTHWRAP-0005-VidCompl", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0005-VidCompl/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resOriginalVidComplFileType": {"value": "com.apple.quicktime-movie", "type": "STRING"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000005",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e5",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0005+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1586908800000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0006+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-6",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0006+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578355200000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0006-Original", "size": 100006, "referenceChecksum": "SYNTHREF-0006-Original", "wrappingKey": "SYNTHWRAP-0006-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0006-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0006-JPEGMed", "size": 100006, "referenceChecksum": "SYNTHREF-0006-JPEGMed", "wrappingKey": "SYNTHWRAP-0006-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0006-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0006-JPEGLarge", "size": 100006, "referenceChecksum": "SYNTHREF-0006-JPEGLarge", "wrappingKey": "SYNTHWRAP-0006-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0006-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-00000000003d",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e61",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0006+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1590796800000, "type": "TIMESTAMP"},
+            "orientation": {"value": 8, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-00000000003e",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e62",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0006+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1588204800000, "type": "TIMESTAMP"},
+            "orientation": {"value": 6, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0007+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-7",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0007+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578441600000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0007-Original", "size": 100007, "referenceChecksum": "SYNTHREF-0007-Original", "wrappingKey": "SYNTHWRAP-0007-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0007-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0007-JPEGMed", "size": 100007, "referenceChecksum": "SYNTHREF-0007-JPEGMed", "wrappingKey": "SYNTHWRAP-0007-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0007-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0007-JPEGLarge", "size": 100007, "referenceChecksum": "SYNTHREF-0007-JPEGLarge", "wrappingKey": "SYNTHWRAP-0007-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0007-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0008+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-8",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0008+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578528000000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resOriginalRes": {"value": {"fileChecksum": "SYNTHCHK-0008-Original", "size": 100008, "referenceChecksum": "SYNTHREF-0008-Original", "wrappingKey": "SYNTHWRAP-0008-Original", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0008-Original/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGMedWidth": {"value": 1536, "type": "INT64"},
+            "resJPEGMedHeight": {"value": 1152, "type": "INT64"},
+            "resJPEGMedRes": {"value": {"fileChecksum": "SYNTHCHK-0008-JPEGMed", "size": 100008, "referenceChecksum": "SYNTHREF-0008-JPEGMed", "wrappingKey": "SYNTHWRAP-0008-JPEGMed", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0008-JPEGMed/${f}?o=SYNTH&e=0"}, "type": "ASSETID"},
+            "resJPEGLargeWidth": {"value": 2048, "type": "INT64"},
+            "resJPEGLargeHeight": {"value": 1536, "type": "INT64"},
+            "resJPEGLargeRes": {"value": {"fileChecksum": "SYNTHCHK-0008-JPEGLarge", "size": 100008, "referenceChecksum": "SYNTHREF-0008-JPEGLarge", "wrappingKey": "SYNTHWRAP-0008-JPEGLarge", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0008-JPEGLarge/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "SynthMaster0009+AAAAAAAA/AAA",
+          "recordType": "CPLMaster",
+          "recordChangeTag": "synth-tag-9",
+          "fields": {
+            "resOriginalFileType": {"value": "public.heic", "type": "STRING"},
+            "itemType": {"value": "public.heic", "type": "STRING"},
+            "resOriginalFingerprint": {"value": "SynthMaster0009+AAAAAAAA/AAA", "type": "STRING"},
+            "filenameEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"},
+            "originalOrientation": {"value": 1, "type": "INT64"},
+            "originalCreationDate": {"value": 1578614400000, "type": "TIMESTAMP"},
+            "resOriginalWidth": {"value": 4032, "type": "INT64"},
+            "resOriginalHeight": {"value": 3024, "type": "INT64"},
+            "resJPEGThumbWidth": {"value": 480, "type": "INT64"},
+            "resJPEGThumbHeight": {"value": 360, "type": "INT64"},
+            "resJPEGThumbRes": {"value": {"fileChecksum": "SYNTHCHK-0009-JPEGThumb", "size": 100009, "referenceChecksum": "SYNTHREF-0009-JPEGThumb", "wrappingKey": "SYNTHWRAP-0009-JPEGThumb", "downloadURL": "https://cvws.icloud-content.com/B/SIGNEDURLSYNTH-0009-JPEGThumb/${f}?o=SYNTH&e=0"}, "type": "ASSETID"}
+          }
+        },
+        {
+          "recordName": "00000000-0000-4000-8000-000000000009",
+          "recordType": "CPLAsset",
+          "recordChangeTag": "synth-tag-e9",
+          "fields": {
+            "masterRef": {"value": {"recordName": "SynthMaster0009+AAAAAAAA/AAA", "action": "NONE", "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}}, "type": "REFERENCE"},
+            "addedDate": {"value": 1587254400000, "type": "TIMESTAMP"},
+            "orientation": {"value": 1, "type": "INT64"},
+            "captionEnc": {"value": "SYNTHENC", "type": "ENCRYPTED_BYTES"}
+          }
+        },
+        {
+          "recordName": "synth-post",
+          "recordType": "CPLPost",
+          "recordChangeTag": "synth-tag-other",
+          "fields": {}
+        },
+        {
+          "recordName": "synth-share",
+          "recordType": "cloudkit.share",
+          "recordChangeTag": "synth-tag-other",
+          "fields": {}
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-P1",
+      "moreComing": true
+    }
+  ]
+}

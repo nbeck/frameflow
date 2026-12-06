@@ -1,0 +1,27 @@
+{
+  "zones": [
+    {
+      "zoneID": {"zoneName": "SharedCollection-00000000-0000-4000-8000-0000000000aa", "ownerRecordName": "_synthetic_owner", "zoneType": "REGULAR_CUSTOM_ZONE"},
+      "records": [
+        {
+          "recordName": "synth-library-info",
+          "recordType": "CPLLibraryInfo",
+          "recordChangeTag": "synth-tag-other",
+          "fields": {
+            "photosCount": {"value": 0, "type": "INT64"},
+            "videosCount": {"value": 0, "type": "INT64"},
+            "irisCount": {"value": 0, "type": "INT64"}
+          }
+        },
+        {
+          "recordName": "synth-share",
+          "recordType": "cloudkit.share",
+          "recordChangeTag": "synth-tag-other",
+          "fields": {}
+        }
+      ],
+      "syncToken": "SYNCTOKENSYNTH-0",
+      "moreComing": false
+    }
+  ]
+}
