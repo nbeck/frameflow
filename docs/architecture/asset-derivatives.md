@@ -53,10 +53,10 @@ The display endpoint (`GET /displays/{display_id}/photo`) serves a display JPEG,
 Layout, under `FRAMEFLOW_GENERATED_PATH` (default `data/generated`, which must be outside the photo library):
 
 ```
-display/max<edge>-q85-v<recipe version>/<id[:2]>/<id>.jpg
+display/max<edge>-q85-v<recipe version>/<library_id>/<shard>/<id>.jpg
 ```
 
-`<id>` is `Photo.id` (the content hash), so an edited file gets a new JPEG. The recipe is part of the path: changing the maximum edge or bumping the recipe version writes to a new folder, and old folders can be deleted. Files are written to a temporary file and renamed, so a file that exists is complete. A cache hit only checks that the file exists.
+`<id>` is `Photo.id`. For a local photo that is the content hash, so an edited file gets a new JPEG. The shard is the first two characters of the ID's hash part: `<id[:2]>` for a local photo, and `3f` for a reference photo `ck-3f9a…` (ADR-0013). Before RM2b there was no `<library_id>/` level; at startup, files in that old layout (`<xx>/<64 hex>.jpg` directly under the recipe folder) are moved into `default/<xx>/`. A file that cannot be moved is left in place and re-rendered on its next display. The recipe is part of the path: changing the maximum edge or bumping the recipe version writes to a new folder, and old folders can be deleted. Files are written to a temporary file and renamed, so a file that exists is complete. A cache hit only checks that the file exists.
 
 Undecodable originals are skipped by the endpoint and listed in `GET /status` under `display_failures` (in memory, cleared on restart). Not implemented yet: pruning JPEGs of removed photos, and pre-rendering after sync.
 

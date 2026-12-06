@@ -7,8 +7,10 @@ Originals are opened for reading only.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
+import re
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -16,8 +18,10 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from frameflow.domain import Photo
+from frameflow.domain import Photo, split_photo_id
+from frameflow.infrastructure.logging import get_logger
 from frameflow.metadata import register_image_formats
+from frameflow.storage.schema import DEFAULT_LIBRARY_ID
 
 register_image_formats()
 
@@ -25,6 +29,12 @@ JPEG_QUALITY = 85
 
 # Bump when the rendering recipe changes, so existing files are regenerated under a new folder.
 RECIPE_VERSION = 1
+
+_logger = get_logger("frameflow.derivatives.display")
+
+# Before RM2b, display JPEGs sat directly under the recipe folder: <xx>/<64 hex>.jpg.
+_LEGACY_SHARD = re.compile(r"[0-9a-f]{2}")
+_LEGACY_FILE = re.compile(r"[0-9a-f]{64}\.jpg")
 
 
 class DisplayImageError(Exception):
@@ -46,10 +56,71 @@ class DisplayImageCache:
     def path_for(self, photo: Photo) -> Path:
         """Return where the display JPEG for a photo is stored.
 
-        Keyed by Photo.id, which is the content hash for filesystem photos.
+        The path is <library_id>/<shard>/<Photo.id>.jpg under the recipe folder. The shard is
+        the first two characters of the ID's hash part, so a local photo keeps its old shard
+        (id[:2]) and a reference photo "ck-3f9a..." goes under "3f".
         """
 
-        return self._directory / photo.id[:2] / f"{photo.id}.jpg"
+        _, body = split_photo_id(photo.id)
+        return self._directory / photo.library_id / body[:2] / f"{photo.id}.jpg"
+
+    def move_legacy_files(self) -> int:
+        """Move pre-library display JPEGs into the default library's folder; return the count.
+
+        Only <xx>/<64 hex>.jpg files directly under the current recipe folder are moved, where
+        xx is the file's first two characters. Each goes to default/<xx>/ by rename, and each
+        shard folder left empty is removed. Anything else is left alone: temporary files,
+        other recipes and library folders. A file that cannot be moved stays where it is; its
+        photo is re-rendered on its next display. This never raises.
+        """
+
+        moved = 0
+        failed = 0
+        try:
+            shards = [
+                entry
+                for entry in self._directory.iterdir()
+                if _LEGACY_SHARD.fullmatch(entry.name) and entry.is_dir()
+            ]
+        except OSError:
+            shards = []
+        for shard in shards:
+            moved_here = 0
+            try:
+                files = [
+                    entry
+                    for entry in shard.iterdir()
+                    if _LEGACY_FILE.fullmatch(entry.name)
+                    and entry.name[:2] == shard.name
+                    and entry.is_file()
+                ]
+            except OSError:
+                failed += 1
+                continue
+            for file in files:
+                target = self._directory / DEFAULT_LIBRARY_ID / shard.name / file.name
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(file, target)
+                except OSError:
+                    failed += 1
+                    continue
+                moved += 1
+                moved_here += 1
+            if moved_here:
+                # Fails if not empty: a file that failed to move, or one that did not match.
+                with contextlib.suppress(OSError):
+                    shard.rmdir()
+        if failed:
+            _logger.warning(
+                "Display cache move left files in the old layout; they will be re-rendered:"
+                " moved=%d failed=%d",
+                moved,
+                failed,
+            )
+        else:
+            _logger.debug("Display cache move: moved=%d", moved)
+        return moved
 
     def get_or_create(self, photo: Photo) -> Path:
         """Return the display JPEG for a photo, generating it if it is not cached.

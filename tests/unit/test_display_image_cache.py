@@ -1,5 +1,6 @@
 """Display JPEG cache tests (synthetic images only)."""
 
+import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -9,7 +10,7 @@ from PIL import Image
 
 from frameflow.derivatives import DisplayFailures, DisplayImageCache, DisplayImageError
 from frameflow.derivatives import display as display_module
-from frameflow.domain import LocalSource, Photo
+from frameflow.domain import LocalSource, Photo, ReferenceSource
 from frameflow.metadata import register_image_formats
 
 pytestmark = pytest.mark.unit
@@ -188,7 +189,7 @@ def test_path_is_keyed_by_photo_id_and_recipe(tmp_path: Path) -> None:
 
     path = DisplayImageCache(root, 1920).path_for(photo)
 
-    assert path == root / "display" / "max1920-q85-v1" / "c0" / f"{photo.id}.jpg"
+    assert path == root / "display" / "max1920-q85-v1" / "default" / "c0" / f"{photo.id}.jpg"
     assert DisplayImageCache(root, 1280).path_for(photo) != path
 
 
@@ -255,3 +256,108 @@ def test_display_failures_record_and_snapshot(tmp_path: Path) -> None:
         ("id-a", "OSError"),
         ("id-b", "ValueError"),
     ]
+
+
+# --- Per-library paths and the startup move (RM2b, #140) ---
+
+RECIPE = Path("display") / "max1920-q85-v1"
+
+
+def test_local_path_is_under_default_library_and_id_shard(tmp_path: Path) -> None:
+    photo = _photo(tmp_path / "photo.jpg", photo_id="3d" + "1" * 62)
+
+    path = DisplayImageCache(tmp_path, 1920).path_for(photo)
+
+    assert path == tmp_path / RECIPE / "default" / "3d" / f"{photo.id}.jpg"
+
+
+def test_reference_path_shards_on_the_hash_part(tmp_path: Path) -> None:
+    photo_id = "ck-3f" + "9" * 62
+    photo = Photo(id=photo_id, library_id="family", source=ReferenceSource("ck", "asset-1"))
+
+    path = DisplayImageCache(tmp_path, 1920).path_for(photo)
+
+    assert path == tmp_path / RECIPE / "family" / "3f" / f"{photo_id}.jpg"
+
+
+def _legacy_file(root: Path, photo_id: str, content: bytes = b"jpeg") -> Path:
+    path = root / RECIPE / photo_id[:2] / f"{photo_id}.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def test_move_legacy_files_moves_into_default_and_removes_empty_shard(tmp_path: Path) -> None:
+    photo_id = "ab" + "c" * 62
+    legacy = _legacy_file(tmp_path, photo_id)
+    cache = DisplayImageCache(tmp_path, 1920)
+
+    assert cache.move_legacy_files() == 1
+
+    moved = cache.path_for(_photo(tmp_path / "photo.jpg", photo_id))
+    assert moved == tmp_path / RECIPE / "default" / "ab" / f"{photo_id}.jpg"
+    assert moved.read_bytes() == b"jpeg"
+    assert not legacy.exists()
+    assert not legacy.parent.exists()
+
+
+def test_move_legacy_files_second_run_is_a_quiet_no_op(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _legacy_file(tmp_path, "ab" + "c" * 62)
+    cache = DisplayImageCache(tmp_path, 1920)
+    cache.move_legacy_files()
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+
+    assert cache.move_legacy_files() == 0
+    assert [r for r in caplog.records if r.levelno > logging.DEBUG] == []
+
+
+def test_move_legacy_files_without_a_recipe_folder_returns_zero(tmp_path: Path) -> None:
+    assert DisplayImageCache(tmp_path / "missing", 1920).move_legacy_files() == 0
+
+
+def test_move_legacy_files_leaves_everything_else_alone(tmp_path: Path) -> None:
+    recipe = tmp_path / RECIPE
+    keep = [
+        # Not a 64-hex name, a .tmp partial, and a file whose name does not match its shard.
+        recipe / "ab" / "notes.jpg",
+        recipe / "ab" / ".abcdef.tmp",
+        recipe / "cd" / f"{'ab' * 32}.jpg",
+        # Library folders, including one whose slug is 2 hex characters.
+        recipe / "default" / "ef" / f"{'ef' * 32}.jpg",
+        recipe / "aa" / "12" / f"{'12' * 32}.jpg",
+        # Another recipe's legacy layout.
+        tmp_path / "display" / "max1280-q85-v1" / "ab" / f"{'ab' * 32}.jpg",
+    ]
+    for path in keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+
+    assert DisplayImageCache(tmp_path, 1920).move_legacy_files() == 0
+
+    assert all(path.is_file() for path in keep)
+
+
+def test_move_legacy_files_keeps_unmovable_files_and_does_not_raise(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocked = _legacy_file(tmp_path, "ab" + "c" * 62)
+    movable = _legacy_file(tmp_path, "cd" + "e" * 62)
+    destination = tmp_path / RECIPE / "default" / "ab"
+    destination.mkdir(parents=True)
+    destination.chmod(0o500)
+    caplog.set_level(logging.DEBUG)
+    try:
+        moved = DisplayImageCache(tmp_path, 1920).move_legacy_files()
+    finally:
+        destination.chmod(0o700)
+
+    assert moved == 1
+    assert blocked.is_file()
+    assert not movable.exists()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].endswith("moved=1 failed=1")
+    assert str(tmp_path) not in warnings[0]
