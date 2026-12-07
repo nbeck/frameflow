@@ -14,10 +14,15 @@ import pytest
 from PIL import Image
 
 from frameflow.api.app import app
-from frameflow.api.dependencies import get_auth_config, get_display_repository, get_settings
+from frameflow.api.dependencies import (
+    get_auth_config,
+    get_display_repository,
+    get_library_repository,
+    get_settings,
+)
 from frameflow.metadata import register_image_formats
 from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
-from frameflow.storage import DisplayRepository, initialize_database
+from frameflow.storage import DisplayRepository, LibraryRepository, initialize_database
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
@@ -61,6 +66,28 @@ def _isolated_display_repository(tmp_path: Path) -> Iterator[None]:
     yield
     if app.dependency_overrides.get(get_display_repository) is repository:
         del app.dependency_overrides[get_display_repository]
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_library_repository(tmp_path: Path) -> Iterator[None]:
+    """Give GET /status's libraries section a per-test database, never the default path.
+
+    Tests of the libraries section override get_library_repository themselves.
+    """
+
+    connections: list[sqlite3.Connection] = []
+
+    def repository() -> LibraryRepository:
+        if not connections:
+            connections.append(initialize_database(tmp_path / "libraries-status.db"))
+        return LibraryRepository(connections[0])
+
+    app.dependency_overrides[get_library_repository] = repository
+    yield
+    if app.dependency_overrides.get(get_library_repository) is repository:
+        del app.dependency_overrides[get_library_repository]
     for connection in connections:
         connection.close()
 

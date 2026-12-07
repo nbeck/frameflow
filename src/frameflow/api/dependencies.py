@@ -30,9 +30,12 @@ from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
     DisplayRepository,
+    LibraryRepository,
     PhotoRepository,
     initialize_database,
 )
+from frameflow.workers.reference_sync import ReferenceSyncState
+from frameflow.workers.reference_sync import get_reference_sync_state as _get_reference_sync_state
 from frameflow.workers.sync import get_shared_scheduler as _get_shared_scheduler
 from frameflow.workers.sync import get_sync_state as _get_sync_state
 
@@ -92,6 +95,18 @@ def get_display_repository() -> DisplayRepository:
     """Return the repository of reference-library displays (ADR-0014)."""
 
     return DisplayRepository(get_database_connection())
+
+
+def get_library_repository() -> LibraryRepository:
+    """Return the library repository on the shared connection (read-only use in /status)."""
+
+    return LibraryRepository(get_database_connection())
+
+
+def get_reference_sync_state() -> ReferenceSyncState:
+    """Return the reference sync worker's in-memory state (RM5c)."""
+
+    return _get_reference_sync_state()
 
 
 def get_sync_state() -> SyncState:

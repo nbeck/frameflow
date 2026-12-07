@@ -366,3 +366,81 @@ def test_status_and_config_never_include_the_link_key(tmp_path: Path) -> None:
             assert "link_key" not in response.text
     finally:
         app.dependency_overrides.clear()
+
+
+# --- /status libraries section (RM5c) ---------------------------------------------------
+
+
+@pytest.mark.unit
+def test_status_lists_libraries_without_links_tokens_or_asset_ids(tmp_path: Path) -> None:
+    import base64
+    import sqlite3
+
+    from frameflow.api.dependencies import get_library_repository, get_reference_sync_state
+    from frameflow.domain import Library
+    from frameflow.security import LinkCipher
+    from frameflow.services import ReferenceSyncOutcome, ReferenceSyncResult
+    from frameflow.storage import LibraryRepository, initialize_database
+    from frameflow.workers import ReferenceSyncState
+
+    token = "SYNTHLINKTOKEN0123456789"  # noqa: S105 - synthetic
+    asset_id = "SYNTHASSETID-0001"
+    cipher = LinkCipher(base64.b64decode("S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="))
+    connection: sqlite3.Connection = initialize_database(tmp_path / "libraries.db")
+    repository = LibraryRepository(connection)
+    repository.add_reference(
+        Library(
+            id="test", name="test", provider="ck", link_token_enc=cipher.encrypt("test", token)
+        ),
+        10,
+    )
+    connection.execute(
+        "INSERT INTO photos (library_id, source_path, file_size, width, height, image_format,"
+        " modified_at, content_hash, available, provider_asset_id)"
+        " VALUES ('test', NULL, 0, 0, 0, '', '', 'ck-synthetic', 1, ?)",
+        (asset_id,),
+    )
+    connection.commit()
+    state = ReferenceSyncState()
+    finished = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    state.record(
+        "test",
+        ReferenceSyncOutcome.APPLIED.value,
+        finished,
+        ReferenceSyncResult(
+            outcome=ReferenceSyncOutcome.APPLIED, skipped_videos=2, skipped_live_video_parts=1
+        ),
+    )
+    _override(settings=Settings(photo_library=str(tmp_path)))
+    app.dependency_overrides[get_library_repository] = lambda: repository
+    app.dependency_overrides[get_reference_sync_state] = lambda: state
+
+    try:
+        response = TestClient(app).get("/status")
+        assert response.status_code == 200
+        by_id = {entry["id"]: entry for entry in response.json()["libraries"]}
+        reference = by_id["test"]
+        assert set(reference) == {
+            "id",
+            "provider",
+            "status",
+            "status_detail",
+            "last_synced_at",
+            "photo_count",
+            "last_outcome",
+            "skipped_videos",
+            "skipped_live_video_parts",
+        }
+        assert reference["provider"] == "ck"
+        assert reference["photo_count"] == 1
+        assert reference["last_outcome"] == "applied"
+        assert reference["skipped_videos"] == 2
+        assert reference["skipped_live_video_parts"] == 1
+        if "default" in by_id:
+            assert by_id["default"]["last_outcome"] is None
+            assert by_id["default"]["skipped_videos"] == 0
+        for forbidden in (token, asset_id, "https://", "link_token", "provider_state", "zone"):
+            assert forbidden not in response.text
+    finally:
+        app.dependency_overrides.clear()
+        connection.close()

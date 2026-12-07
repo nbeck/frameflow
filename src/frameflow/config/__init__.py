@@ -8,6 +8,7 @@ from .loader import (
     parse_display_tokens,
     validate_auth_settings,
     validate_link_key_setting,
+    validate_reference_sync_settings,
     validate_settings,
 )
 from .models import Settings
@@ -21,5 +22,6 @@ __all__ = [
     "parse_display_tokens",
     "validate_auth_settings",
     "validate_link_key_setting",
+    "validate_reference_sync_settings",
     "validate_settings",
 ]

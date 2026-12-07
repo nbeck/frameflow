@@ -198,6 +198,14 @@ then update the screen's URL. A removed token stops working on the next request.
 Exit codes: `0` success, `1` failure, `2` usage error, `3` configuration error (missing or
 malformed key, missing or wrong-version database).
 
+### Reference sync worker
+
+The worker that polls reference libraries is off by default
+(`FRAMEFLOW_REFERENCE_SYNC_ENABLED=false`); see
+[Reference sync worker](../operations.md#reference-sync-worker) for turning it on and off.
+It decrypts a library's link only for the poll that uses it, never keeps or logs it, and
+redacts the token and any URL from error messages before logging them.
+
 ## Cloudflare Access (optional extra layer)
 
 Cloudflare Access can sit in front of FrameFlow as defence in depth. It does not replace

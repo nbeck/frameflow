@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import SecretStr
 
+from .defaults import MIN_REFERENCE_SYNC_INTERVAL_SECONDS
 from .exceptions import ConfigurationError
 from .models import Settings
 
@@ -115,6 +116,20 @@ def validate_link_key_setting(settings: Settings) -> None:
         decode_link_key(key)
 
 
+def validate_reference_sync_settings(settings: Settings) -> None:
+    """Raise ConfigurationError if FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS is too low.
+
+    Checked even with the worker off, so a typo shows up before it is turned on. The message
+    names the setting and the minimum, never the configured value.
+    """
+
+    if settings.reference_sync_interval_seconds < MIN_REFERENCE_SYNC_INTERVAL_SECONDS:
+        raise ConfigurationError(
+            "FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS must be at least "
+            f"{MIN_REFERENCE_SYNC_INTERVAL_SECONDS}"
+        )
+
+
 def validate_settings(settings: Settings) -> None:
     """Raise ConfigurationError if settings reference invalid paths or unusable tokens."""
 
@@ -140,3 +155,4 @@ def validate_settings(settings: Settings) -> None:
 
     validate_auth_settings(settings)
     validate_link_key_setting(settings)
+    validate_reference_sync_settings(settings)

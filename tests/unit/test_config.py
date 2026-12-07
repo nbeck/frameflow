@@ -337,3 +337,43 @@ def test_malformed_link_key_fails_validation_without_echo(
 def test_max_reference_libraries_must_not_be_negative() -> None:
     with pytest.raises(ValidationError):
         Settings(max_reference_libraries=-1)
+
+
+# --- Reference sync worker settings (RM5c) ----------------------------------------------
+
+
+@pytest.mark.unit
+def test_reference_sync_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FRAMEFLOW_REFERENCE_SYNC_ENABLED", raising=False)
+    monkeypatch.delenv("FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS", raising=False)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.reference_sync_enabled is False
+    assert settings.reference_sync_interval_seconds == 3600
+
+
+@pytest.mark.unit
+def test_reference_sync_interval_below_minimum_names_only_the_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS", "899")
+    settings = Settings(photo_library=str(tmp_path))
+
+    with pytest.raises(
+        ConfigurationError, match="FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS must be at least"
+    ) as excinfo:
+        validate_settings(settings)
+    assert "899" not in str(excinfo.value)
+
+
+@pytest.mark.unit
+def test_reference_sync_interval_minimum_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS", "900")
+    monkeypatch.setenv("FRAMEFLOW_REFERENCE_SYNC_ENABLED", "true")
+    settings = Settings(photo_library=str(tmp_path))
+
+    validate_settings(settings)
+    assert settings.reference_sync_enabled is True
+    assert settings.reference_sync_interval_seconds == 900

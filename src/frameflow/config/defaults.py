@@ -21,3 +21,9 @@ DEFAULT_AUTH_DISABLED = False
 # ADR-0014. Counts reference libraries only; 0 blocks adding any (RM7 gives 0 its full
 # kill-switch meaning).
 DEFAULT_MAX_REFERENCE_LIBRARIES = 10
+
+# ADR-0014, RM5c. The reference sync worker ships off; the interval is checked by
+# loader.validate_reference_sync_settings, never by pydantic, whose errors echo the value.
+DEFAULT_REFERENCE_SYNC_ENABLED = False
+DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS = 3600
+MIN_REFERENCE_SYNC_INTERVAL_SECONDS = 900

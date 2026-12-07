@@ -12,13 +12,17 @@ from .schema import SCHEMA_SQL, SCHEMA_VERSION
 
 _logger = get_logger("frameflow.storage")
 
+# How long a connection waits for another connection's write lock before "database is
+# locked". The server's connection and the reference sync worker's connection share it.
+BUSY_TIMEOUT_SECONDS = 5.0
+
 
 def initialize_database(path: Path) -> sqlite3.Connection:
     """Initialize and return a SQLite database connection."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(path, check_same_thread=False)
+    connection = sqlite3.connect(path, check_same_thread=False, timeout=BUSY_TIMEOUT_SECONDS)
     connection.execute("PRAGMA foreign_keys = ON")
     # An existing database is migrated before SCHEMA_SQL runs: SCHEMA_SQL describes the
     # latest schema (for example an index on a column a step has yet to add), and the

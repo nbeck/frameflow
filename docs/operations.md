@@ -42,6 +42,8 @@ cp .env.example .env
 | `FRAMEFLOW_LOG_LEVEL` | `INFO` | Python log level: `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
 | `FRAMEFLOW_SYNC_ENABLED` | `false` | Start the background scheduled sync loop on startup |
 | `FRAMEFLOW_SYNC_INTERVAL_SECONDS` | `300` | Seconds between scheduled sync runs. Must be greater than 0. |
+| `FRAMEFLOW_REFERENCE_SYNC_ENABLED` | `false` | Start the reference sync worker (needs `FRAMEFLOW_LINK_KEY` and a reference library). See [Reference sync worker](#reference-sync-worker). |
+| `FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS` | `3600` | Seconds between polls of each reference library, jittered by ±20%. Minimum 900. |
 
 ### Sample `.env` for local production
 
@@ -182,8 +184,8 @@ it is silently skipped and the loop continues on schedule.
 
 ### Reference libraries and the anomaly guard
 
-Reference libraries (ADR-0013) are synchronized from their provider, not from disk. Nothing
-polls them yet: the background worker arrives in RM5c. Each poll applies one listing to one
+Reference libraries (ADR-0013) are synchronized from their provider, not from disk, by the
+[reference sync worker](#reference-sync-worker). Each poll applies one listing to one
 library, under these rules:
 
 - A listing that would remove more than half of the library's available photos is **held**:
@@ -196,6 +198,53 @@ library, under these rules:
 - A provider throttle sets the library to `throttled` with the time it may retry. A revoked
   link sets `degraded` / `link_revoked`; replace it with `frameflow admin library set-link`.
 - After each applied poll, display cache files of changed or removed photos are deleted.
+
+### Reference sync worker
+
+A background thread polls each reference library. It ships **off**
+(`FRAMEFLOW_REFERENCE_SYNC_ENABLED=false`), and it starts only when all three hold: the flag
+is `true`, `FRAMEFLOW_LINK_KEY` is set, and at least one reference library exists. Startup
+logs one line either way:
+
+```
+Reference sync worker started (libraries=1, interval=3600s)
+Reference sync worker not started: FRAMEFLOW_REFERENCE_SYNC_ENABLED is false
+Reference sync worker not started: FRAMEFLOW_LINK_KEY is not set
+Reference sync worker not started: no reference libraries
+```
+
+The libraries are read at startup: a worker that did not start because no reference library
+existed starts at the next restart after one is added. Once running, it picks up added and
+removed libraries within a minute.
+
+**Turn it on.** Add `FRAMEFLOW_REFERENCE_SYNC_ENABLED=true` to the env file and recreate the
+container (`docker compose up -d --force-recreate`), then check the startup line in
+`docker compose logs frameflow`.
+
+**What it calls.** For each library, once per interval: the provider's shared-album
+listing (for iCloud, Apple's CloudKit web service at `ckdatabasews.icloud.com` and the
+partition host it names). It never downloads photos; display images are fetched on demand.
+The link is decrypted for that poll only and is never logged.
+
+**How it schedules.**
+
+- Each library is polled every `FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS` (default 3600,
+  minimum 900), jittered by ±20%.
+- First polls start 60 seconds after startup and are staggered across the first interval
+  (at most 10 minutes).
+- Every 24 hours a library gets a full re-list instead of a change listing.
+- A throttled response pauses **every** library until the provider's retry time (at least
+  60 seconds). The pause is in memory and is lost on restart.
+- One library failing (provider error, undecryptable link, locked database) is logged and
+  retried at its next poll; the other libraries and the local sync loop carry on.
+- The worker uses its own database connection, with the same 5-second busy timeout as the
+  server.
+
+**Turn it off.** Set `FRAMEFLOW_REFERENCE_SYNC_ENABLED=false` (or remove the line) and
+recreate the container. Stored photos stay, and displays keep showing them; nothing is
+polled until it is turned on again.
+
+Poll results show in the `libraries` section of [`GET /status`](#get-status-example-response).
 
 ---
 
@@ -235,7 +284,32 @@ token (ADR-0011): the admin token as `Authorization: Bearer <token>`, or a displ
   "last_sync_skipped_files": [
     {"source_path": "/srv/photos/2026/IMG_0412.HEIC", "error": "UnidentifiedImageError"}
   ],
-  "sync_running": false
+  "sync_running": false,
+  "display_failures": [],
+  "libraries": [
+    {
+      "id": "default",
+      "provider": "local",
+      "status": "ok",
+      "status_detail": null,
+      "last_synced_at": null,
+      "photo_count": 312,
+      "last_outcome": null,
+      "skipped_videos": 0,
+      "skipped_live_video_parts": 0
+    },
+    {
+      "id": "smiths",
+      "provider": "ck",
+      "status": "ok",
+      "status_detail": null,
+      "last_synced_at": "2026-12-06T18:00:00+00:00",
+      "photo_count": 48,
+      "last_outcome": "applied",
+      "skipped_videos": 2,
+      "skipped_live_video_parts": 0
+    }
+  ]
 }
 ```
 
@@ -249,6 +323,13 @@ to 10 of them (the last ones in sync order), each with its path and the exceptio
 next sync. The log line
 `Skipping file during sync` carries the full traceback.
 Sync state is in-memory and resets to `null` on process restart.
+
+`libraries` lists every library, local and reference. `photo_count` counts the photos a
+display can show, `status` / `status_detail` and `last_synced_at` come from the database, and
+`last_outcome` (`applied`, `held_anomaly`, `throttled`, `link_revoked`, `link_changed`,
+`link_key`, `failed`), `skipped_videos` and `skipped_live_video_parts` are the reference sync
+worker's last poll since startup (`null` / `0` before it, and always for the local library).
+The section never holds a link, token, provider state or provider asset ID.
 
 #### `GET /config` example response
 
@@ -376,4 +457,8 @@ Set `FRAMEFLOW_LOG_LEVEL=DEBUG` to see per-file sync activity.
 | `frameflow.workers.sync` | `INFO` | Sync loop started, sync loop stopped, scheduled sync completed (with photo count) |
 | `frameflow.workers.sync` | `DEBUG` | Scheduled sync skipped (another already running) |
 | `frameflow.workers.sync` | `ERROR` | Scheduled sync failed (with traceback) |
+| `frameflow.api` | `INFO` | Reference sync worker started, or not started with the reason |
+| `frameflow.workers.reference_sync` | `INFO` | Reference sync `<library>`: applied (with counts); worker stopped |
+| `frameflow.workers.reference_sync` | `WARNING` | Library poll failed (error type, no token or URL); link cannot be decrypted; every library paused (throttled) |
+| `frameflow.workers.reference_sync` | `ERROR` | Worker could not open the database; a worker step failed (retried a minute later) |
 | `frameflow.scanning.synchronizer` | `WARNING` | File skipped during sync due to read error (with traceback) |

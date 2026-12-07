@@ -303,3 +303,86 @@ def test_lifespan_logs_display_counts(
     assert ("No display tokens configured" in caplog.text) is warns
     assert _ENV_DISPLAY not in caplog.text
     connection.close()
+
+
+# --- Reference sync worker startup line (RM5c) ------------------------------------------
+
+
+def _start_worker_with(
+    monkeypatch: pytest.MonkeyPatch,
+    connection: sqlite3.Connection,
+    *,
+    enabled: bool,
+    key: str | None,
+) -> MagicMock:
+    settings = Settings(
+        photo_library="/fake/photos",
+        database_path=str(Path(connection.execute("PRAGMA database_list").fetchone()[2])),
+        link_key=None if key is None else SecretStr(key),
+        reference_sync_enabled=enabled,
+    )
+    worker_class = MagicMock()
+    monkeypatch.setattr("frameflow.api.app.load_settings", lambda: settings)
+    monkeypatch.setattr("frameflow.api.app.validate_settings", lambda s: None)
+    monkeypatch.setattr("frameflow.api.app.get_database_connection", lambda: connection)
+    monkeypatch.setattr("frameflow.api.app.get_display_image_cache", _cache_moving_nothing)
+    monkeypatch.setattr("frameflow.api.app.ReferenceSyncWorker", worker_class)
+    return worker_class
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("enabled", "key", "with_library", "reason"),
+    [
+        (False, _KEY_B64, True, "FRAMEFLOW_REFERENCE_SYNC_ENABLED is false"),
+        (True, None, False, "FRAMEFLOW_LINK_KEY is not set"),
+        (True, _KEY_B64, False, "no reference libraries"),
+    ],
+)
+def test_lifespan_logs_why_the_reference_worker_did_not_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    enabled: bool,
+    key: str | None,
+    with_library: bool,
+    reason: str,
+) -> None:
+    if with_library:
+        connection = _reference_database(tmp_path)
+    else:
+        connection = initialize_database(tmp_path / "frameflow.db")
+    worker_class = _start_worker_with(monkeypatch, connection, enabled=enabled, key=key)
+    caplog.set_level(logging.INFO)
+
+    with TestClient(app):
+        pass
+
+    worker_class.assert_not_called()
+    lines = [r.getMessage() for r in caplog.records if "Reference sync worker" in r.getMessage()]
+    assert lines == [f"Reference sync worker not started: {reason}"]
+    assert _KEY_B64 not in caplog.text
+    connection.close()
+
+
+@pytest.mark.integration
+def test_lifespan_starts_and_stops_the_reference_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = _reference_database(tmp_path)
+    worker_class = _start_worker_with(monkeypatch, connection, enabled=True, key=_KEY_B64)
+    caplog.set_level(logging.INFO)
+
+    with TestClient(app):
+        worker = worker_class.return_value
+        worker.start.assert_called_once()
+        worker.stop.assert_not_called()
+
+    worker.stop.assert_called_once()
+    kwargs = worker_class.call_args.kwargs
+    assert kwargs["interval_seconds"] == 3600
+    assert kwargs["database_path"] == tmp_path / "frameflow.db"
+    assert "Reference sync worker started (libraries=1, interval=3600s)" in caplog.text
+    for secret in (_TOKEN, _KEY_B64):
+        assert secret not in caplog.text
+    connection.close()
