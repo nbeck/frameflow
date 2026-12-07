@@ -486,6 +486,74 @@ def test_set_link_provider_mismatch_refused(cli: Cli, env: Env) -> None:
     assert _stored_blob(env, "streams") == "AQ==synthetic"
 
 
+# accept-sync
+
+
+def _set_detail(env: Env, slug: str, status: str, detail: str | None) -> None:
+    connection = open_existing(env.db)
+    connection.execute(
+        "UPDATE libraries SET status = ?, status_detail = ? WHERE id = ?", (status, detail, slug)
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_accept_sync_marks_a_held_library(cli: Cli, env: Env) -> None:
+    _add_smiths(cli)
+    _set_detail(env, "smiths", "degraded", "anomaly")
+
+    result = cli("library", "accept-sync", "smiths")
+
+    assert result.code == 0
+    assert result.out == "accepted held sync for smiths; it applies at the next poll\n"
+    assert result.stdin.read_count == 0
+    connection, repository = _repository(env)
+    try:
+        library = repository.get("smiths")
+        assert library is not None
+        assert (library.status, library.status_detail) == ("degraded", "anomaly-accepted")
+    finally:
+        connection.close()
+
+
+def test_accept_sync_without_a_held_sync_fails(cli: Cli, env: Env) -> None:
+    _add_smiths(cli)
+    _set_detail(env, "smiths", "degraded", "link_revoked")
+
+    result = cli("library", "accept-sync", "smiths")
+
+    assert result.code == 1
+    assert result.err == "error: library 'smiths' has no held sync; nothing to accept\n"
+
+
+def test_accept_sync_twice_fails_the_second_time(cli: Cli, env: Env) -> None:
+    _add_smiths(cli)
+    _set_detail(env, "smiths", "degraded", "anomaly")
+
+    assert cli("library", "accept-sync", "smiths").code == 0
+    assert cli("library", "accept-sync", "smiths").code == 1
+
+
+def test_accept_sync_unknown_library(cli: Cli) -> None:
+    result = cli("library", "accept-sync", "smiths")
+
+    assert result.code == 1
+    assert result.err == "error: no library 'smiths'\n"
+
+
+def test_accept_sync_local_library_refused(cli: Cli) -> None:
+    result = cli("library", "accept-sync", "default")
+
+    assert result.code == 1
+    assert result.err == "error: library 'default' is local and is never held\n"
+
+
+def test_accept_sync_bad_slug(cli: Cli) -> None:
+    result = cli("library", "accept-sync", "Bad Slug")
+
+    assert result.code == 2
+
+
 # remove
 
 
@@ -634,7 +702,7 @@ def test_help_exits_0(cli: Cli) -> None:
     result = cli("library", "--help")
 
     assert result.code == 0
-    assert "add,list,set-link,remove" in result.out
+    assert "add,list,set-link,accept-sync,remove" in result.out
 
 
 def test_unexpected_error_has_no_traceback_and_is_redacted(
@@ -733,6 +801,7 @@ def test_redaction_scan_across_commands(
     record("library", "list")
     record("library", "set-link", "smiths", stdin=NEW_LINK)
     record("library", "set-link", "smiths", stdin=f"http://x.test/{NEW_TOKEN}")
+    record("library", "accept-sync", "smiths")
     record("library", "remove", "smiths")
     monkeypatch.setenv("FRAMEFLOW_LINK_KEY", "")
     record("library", "add", "joneses", "--name", "Joneses", stdin=LINK)

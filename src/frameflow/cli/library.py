@@ -1,4 +1,7 @@
-"""`frameflow admin library …`: add, list, set-link and remove reference libraries (ADR-0014)."""
+"""`frameflow admin library …`: add, list, set-link, accept-sync and remove reference libraries.
+
+See ADR-0014; accept-sync is the anomaly guard's override (ADR-0013, RM5b).
+"""
 
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ def register(groups: Any) -> None:
 
     group = groups.add_parser("library", help="manage photo libraries")
     commands = group.add_subparsers(
-        dest="command", required=True, metavar="{add,list,set-link,remove}"
+        dest="command", required=True, metavar="{add,list,set-link,accept-sync,remove}"
     )
 
     add_parser = commands.add_parser("add", help="add a reference library (link read from stdin)")
@@ -42,6 +45,12 @@ def register(groups: Any) -> None:
     set_link_parser = commands.add_parser("set-link", help="replace a library's link (from stdin)")
     set_link_parser.add_argument("slug")
     set_link_parser.set_defaults(handler=set_link)
+
+    accept_parser = commands.add_parser(
+        "accept-sync", help="apply a held sync (anomaly) once, at the next poll"
+    )
+    accept_parser.add_argument("slug")
+    accept_parser.set_defaults(handler=accept_sync)
 
     remove_parser = commands.add_parser("remove", help="remove a library, its photos and displays")
     remove_parser.add_argument("slug")
@@ -97,6 +106,18 @@ def set_link(args: argparse.Namespace, context: Context) -> int:
         raise CliError(f"no library '{slug}'")
     updated = _existing(repository, slug)
     print(f"updated link for {slug}: {link_summary(updated)}")
+    return EXIT_OK
+
+
+def accept_sync(args: argparse.Namespace, context: Context) -> int:
+    slug = _slug(args.slug)
+    repository = LibraryRepository(context.connection())
+    library = _existing(repository, slug)
+    if library.provider == "local":
+        raise CliError(f"library '{slug}' is local and is never held")
+    if not repository.accept_sync(slug):
+        raise CliError(f"library '{slug}' has no held sync; nothing to accept")
+    print(f"accepted held sync for {slug}; it applies at the next poll")
     return EXIT_OK
 
 

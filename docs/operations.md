@@ -180,6 +180,23 @@ it is silently skipped and the loop continues on schedule.
    `/photos` listing. If the files reappear in a later sync, they are restored to available
    automatically.
 
+### Reference libraries and the anomaly guard
+
+Reference libraries (ADR-0013) are synchronized from their provider, not from disk. Nothing
+polls them yet: the background worker arrives in RM5c. Each poll applies one listing to one
+library, under these rules:
+
+- A listing that would remove more than half of the library's available photos is **held**:
+  nothing is applied, the provider position is not advanced, the library shows
+  `degraded` / `anomaly` in `frameflow admin library list`, and one warning is logged. The
+  check is repeated on every poll, so a held listing clears itself if the album recovers.
+- If the removals are intended (the album owner really deleted most photos), accept them
+  once: `docker compose exec frameflow frameflow admin library accept-sync <slug>`. The
+  next poll applies the listing, and later polls are guarded again.
+- A provider throttle sets the library to `throttled` with the time it may retry. A revoked
+  link sets `degraded` / `link_revoked`; replace it with `frameflow admin library set-link`.
+- After each applied poll, display cache files of changed or removed photos are deleted.
+
 ---
 
 ## API endpoints

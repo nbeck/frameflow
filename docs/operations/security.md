@@ -166,12 +166,14 @@ that looks like a link in its arguments.
 docker compose exec frameflow frameflow admin library add smiths --name "Smiths"   # prompts for the link
 docker compose exec frameflow frameflow admin library list
 docker compose exec frameflow frameflow admin library set-link smiths              # replace the link
+docker compose exec frameflow frameflow admin library accept-sync smiths           # apply a held sync once
 docker compose exec frameflow frameflow admin library remove smiths                # asks you to type the ID
 ```
 
 To pipe a link in (for example from a password manager), add `-T` so stdin is passed through
 without a terminal: `pbpaste | docker compose exec -T frameflow frameflow admin library add smiths --name "Smiths"`.
-`remove` without a terminal needs `--yes`. It deletes the library's photos, history and
+`accept-sync` applies a held (anomaly) sync once, at the next poll; see
+[Synchronization](../operations.md#reference-libraries-and-the-anomaly-guard). `remove` without a terminal needs `--yes`. It deletes the library's photos, history and
 displays in one transaction, then its display cache. The `default` library cannot be added,
 changed or removed. `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps how many reference
 libraries exist. `library list` PHOTOS counts the photos a display can show, matching
