@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -12,13 +13,47 @@ from frameflow.api.dependencies import (
 )
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
-from frameflow.config import load_settings, validate_settings
+from frameflow.config import Settings, link_key, load_settings, validate_settings
 from frameflow.infrastructure.logging import configure_logging, get_logger
+from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
-from frameflow.workers import SyncLoop
+from frameflow.workers import (
+    ReferenceSyncWorker,
+    SyncLoop,
+    get_reference_sync_state,
+    reference_worker_decision,
+)
 from frameflow.workers.sync import get_shared_scheduler
 
 _logger = get_logger("frameflow.api")
+
+
+def start_reference_worker(settings: Settings, references: int) -> ReferenceSyncWorker | None:
+    """Start the reference sync worker if it may run, logging one INFO line either way.
+
+    With FRAMEFLOW_REFERENCE_SYNC_ENABLED=false, no FRAMEFLOW_LINK_KEY or no reference
+    library, nothing is started and no Apple call is ever made.
+    """
+
+    start, reason = reference_worker_decision(settings, references)
+    key = link_key(settings)
+    if not start or key is None:
+        _logger.info("Reference sync worker not started: %s", reason)
+        return None
+    worker = ReferenceSyncWorker(
+        database_path=Path(settings.database_path),
+        cipher=cipher_from_key(key),
+        cache=get_display_image_cache(),
+        interval_seconds=settings.reference_sync_interval_seconds,
+        state=get_reference_sync_state(),
+    )
+    worker.start()
+    _logger.info(
+        "Reference sync worker started (libraries=%d, interval=%ds)",
+        references,
+        settings.reference_sync_interval_seconds,
+    )
+    return worker
 
 
 @asynccontextmanager
@@ -64,10 +99,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         scheduler = get_shared_scheduler(settings, get_database_connection())
         sync_loop = SyncLoop(scheduler=scheduler, interval_seconds=settings.sync_interval_seconds)
         sync_loop.start()
+    # Its own thread and its own connection; never the shared one above (ADR-0014, RM5c).
+    reference_worker = start_reference_worker(settings, references)
     try:
         yield
     finally:
         _logger.info("FrameFlow shutting down")
+        if reference_worker is not None:
+            reference_worker.stop()
         if sync_loop is not None:
             sync_loop.stop()
 

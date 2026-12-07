@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from frameflow.api.dependencies import (
     get_display_failures,
+    get_library_repository,
     get_photo_service,
+    get_reference_sync_state,
     get_scan_scheduler,
     get_settings,
     get_sync_state,
@@ -16,6 +18,7 @@ from frameflow.api.dependencies import (
 from frameflow.api.schemas import (
     ConfigResponse,
     DisplayFailureSummary,
+    LibrarySummary,
     SkippedFileSummary,
     StatusResponse,
     SyncResponse,
@@ -26,7 +29,8 @@ from frameflow.infrastructure.logging import get_logger
 from frameflow.providers.local import SUPPORTED_IMAGE_EXTENSIONS
 from frameflow.scanning import ScanScheduler, SyncAlreadyRunningError, SyncState
 from frameflow.services import PhotoService
-from frameflow.storage import DEFAULT_LIBRARY_ID
+from frameflow.storage import DEFAULT_LIBRARY_ID, LibraryRepository
+from frameflow.workers.reference_sync import ReferenceSyncState
 
 _logger = get_logger("frameflow.api")
 
@@ -39,6 +43,8 @@ def status(
     settings: Annotated[Settings, Depends(get_settings)],
     sync_state: Annotated[SyncState, Depends(get_sync_state)],
     display_failures: Annotated[DisplayFailures, Depends(get_display_failures)],
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    reference_sync: Annotated[ReferenceSyncState, Depends(get_reference_sync_state)],
 ) -> StatusResponse:
     """Return API status and runtime health indicators."""
 
@@ -74,7 +80,37 @@ def status(
             for failure in display_failures.snapshot()
             if failure.photo_id in photo_ids
         ],
+        libraries=_library_summaries(libraries, reference_sync),
     )
+
+
+def _library_summaries(
+    libraries: LibraryRepository, reference_sync: ReferenceSyncState
+) -> list[LibrarySummary]:
+    """Every library, with the reference worker's last poll. Ids and counts only: no link,
+    token, provider state or provider asset ID (RM5c)."""
+
+    counts = libraries.available_photo_counts()
+    reports = reference_sync.snapshot()
+    summaries = []
+    for library in libraries.list():
+        report = reports.get(library.id)
+        summaries.append(
+            LibrarySummary(
+                id=library.id,
+                provider=library.provider,
+                status=library.status,
+                status_detail=library.status_detail,
+                last_synced_at=(
+                    library.last_synced_at.isoformat() if library.last_synced_at else None
+                ),
+                photo_count=counts.get(library.id, 0),
+                last_outcome=report.outcome if report else None,
+                skipped_videos=report.skipped_videos if report else 0,
+                skipped_live_video_parts=report.skipped_live_video_parts if report else 0,
+            )
+        )
+    return summaries
 
 
 @router.post("/sync", response_model=SyncResponse)

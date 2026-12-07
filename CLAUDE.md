@@ -102,6 +102,8 @@ PhotoScanner.scan()
     → PhotoRepository.delete_missing(current_paths)  ← reconciliation step
 ```
 
+Reference libraries are polled by `ReferenceSyncWorker` (`workers/reference_sync.py`, off unless `FRAMEFLOW_REFERENCE_SYNC_ENABLED`): its own thread and SQLite connection, decrypts each link per poll, and calls `ReferenceSynchronizer.sync`.
+
 ### Dependency injection
 
 `api/dependencies.py` wires everything together using FastAPI `Depends`. The database connection is a module-level `lru_cache` singleton (`sqlite3.Connection`). New dependencies should follow the same pattern.

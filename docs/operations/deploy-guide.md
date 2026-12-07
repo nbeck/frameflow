@@ -205,6 +205,12 @@ KITCHEN=$(sed -n 's/^FRAMEFLOW_DISPLAY_TOKENS=kitchen=//p' ~/frameflow/frameflow
 Reference libraries (shared albums) also need `FRAMEFLOW_LINK_KEY`; add it when you add the
 first one (see [Reference libraries](security.md#reference-libraries-link-key-and-operator-cli)).
 
+The reference sync worker ships **off**: with `FRAMEFLOW_REFERENCE_SYNC_ENABLED` unset or
+`false`, FrameFlow makes no provider calls and logs
+`Reference sync worker not started: FRAMEFLOW_REFERENCE_SYNC_ENABLED is false` at startup.
+Turn it on only when you are ready for reference libraries to be polled; see
+[Reference sync worker](../operations.md#reference-sync-worker).
+
 ## Compose file
 
 Copy the production example next to the configuration file:

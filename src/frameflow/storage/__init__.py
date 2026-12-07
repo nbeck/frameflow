@@ -1,6 +1,11 @@
 """FrameFlow storage package."""
 
-from .database import DatabaseUnavailableError, initialize_database, open_existing
+from .database import (
+    BUSY_TIMEOUT_SECONDS,
+    DatabaseUnavailableError,
+    initialize_database,
+    open_existing,
+)
 from .displays import DisplayExistsError, DisplayRepository, DisplayRow, NoSuchLibraryError
 from .libraries import LibraryExistsError, LibraryLimitError, LibraryRepository, RemovalCounts
 from .migrations import get_schema_version, set_schema_version
@@ -15,6 +20,7 @@ from .photos import (
 from .schema import DEFAULT_LIBRARY_ID
 
 __all__ = [
+    "BUSY_TIMEOUT_SECONDS",
     "DEFAULT_LIBRARY_ID",
     "DatabaseUnavailableError",
     "DisplayExistsError",

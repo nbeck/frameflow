@@ -9,7 +9,7 @@ The authoritative API reference — including all endpoint paths, request parame
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Process liveness check |
-| `GET` | `/status` | Library path, photo count, and sync state |
+| `GET` | `/status` | Library path, photo count, sync state, and per-library status (`libraries`) |
 | `GET` | `/config` | Active runtime configuration |
 | `POST` | `/sync` | Trigger an immediate library sync |
 | `GET` | `/photos` | List all available photos |

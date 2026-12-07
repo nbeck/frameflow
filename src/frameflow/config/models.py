@@ -14,6 +14,8 @@ from .defaults import (
     DEFAULT_MAX_REFERENCE_LIBRARIES,
     DEFAULT_PHOTO_LIBRARY,
     DEFAULT_PORT,
+    DEFAULT_REFERENCE_SYNC_ENABLED,
+    DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS,
     DEFAULT_SYNC_ENABLED,
     DEFAULT_SYNC_INTERVAL_SECONDS,
 )
@@ -53,3 +55,9 @@ class Settings(BaseSettings):
     # pydantic, whose errors would echo the value.
     link_key: SecretStr | None = Field(default=None)
     max_reference_libraries: int = Field(default=DEFAULT_MAX_REFERENCE_LIBRARIES, ge=0)
+
+    # RM5c. Off by default: with it off, no Apple call is ever made. The interval minimum is
+    # checked by loader.validate_reference_sync_settings, not by pydantic (whose error would
+    # echo the value).
+    reference_sync_enabled: bool = Field(default=DEFAULT_REFERENCE_SYNC_ENABLED)
+    reference_sync_interval_seconds: int = Field(default=DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS)

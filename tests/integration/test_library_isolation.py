@@ -188,3 +188,107 @@ def test_sync_in_one_library_leaves_other_libraries_alone(
 
     assert [photo.id for photo in repository.list_all("work")] == ["b" * 64]
     assert len(repository.list_all("family")) == 1
+
+
+def test_reference_poll_and_local_sync_leave_each_other_alone(tmp_path: Path) -> None:
+    """RM5c: a worker poll on its own connection and a local sync share one database file,
+    and neither touches the other's library."""
+
+    import base64
+
+    from frameflow.domain import Library
+    from frameflow.providers import ReferenceAsset, ReferenceListing, ReferenceState, RenditionRef
+    from frameflow.security import LinkCipher
+    from frameflow.storage import LibraryRepository
+    from frameflow.workers import ReferenceSyncState, ReferenceSyncWorker
+
+    taken = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    listing = ReferenceListing(
+        assets=(
+            ReferenceAsset(
+                provider_asset_id="SYNTHASSET-1",
+                original_type="public.jpeg",
+                width=4032,
+                height=3024,
+                rendition=RenditionRef("resJPEGLarge", "sum-1", 1234, 2048, 1536),
+                change_tag="tag-1",
+                taken_at=taken,
+                added_at=taken,
+                orientation=1,
+            ),
+        ),
+        removed=frozenset(),
+        complete=True,
+        state=ReferenceState(zone_name="zone", sync_token="sync-1"),  # noqa: S106 - synthetic
+        skipped_videos=1,
+        skipped_live_video_parts=0,
+        fingerprint_mismatches=0,
+    )
+
+    class _Provider:
+        def list_changes(self, state: ReferenceState) -> ReferenceListing:
+            return listing
+
+        def fetch_rendition(self, provider_asset_id: str) -> bytes:  # pragma: no cover
+            raise AssertionError("never fetched")
+
+    db_path = tmp_path / "frameflow.db"
+    server = initialize_database(db_path)
+    try:
+        cipher = LinkCipher(base64.b64decode("S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="))
+        LibraryRepository(server).add_reference(
+            Library(
+                id="family",
+                name="family",
+                provider="ck",
+                link_token_enc=cipher.encrypt("family", "SYNTHLINKTOKEN0123456789"),
+            ),
+            10,
+        )
+        repository = PhotoRepository(server)
+        local_path = tmp_path / "local.jpg"
+        Image.new("RGB", (64, 48), (9, 8, 7)).save(local_path, format="JPEG")
+        candidate = FileCandidate(
+            library_id="default",
+            path=local_path,
+            filename=local_path.name,
+            size=local_path.stat().st_size,
+            modified_at=datetime.fromtimestamp(local_path.stat().st_mtime, UTC),
+        )
+        synchronizer = PhotoSynchronizer(repository, MetadataExtractor(), library_id="default")
+        synchronizer.sync([candidate])
+        local_ids = [photo.id for photo in repository.list_all("default")]
+
+        state = ReferenceSyncState()
+        clock = [0.0]
+        worker = ReferenceSyncWorker(
+            db_path,
+            cipher,
+            DisplayImageCache(tmp_path / "generated", 1920),
+            3600,
+            state,
+            provider_factory=lambda library_id, token: _Provider(),  # type: ignore[arg-type,return-value]
+            monotonic=lambda: clock[0],
+        )
+        worker_connection = initialize_database(db_path)
+        try:
+            # Jump the fake clock to each wake-up until the first (staggered) poll has run.
+            for _ in range(20):
+                clock[0] += worker.tick(worker_connection)
+                if "family" in state.snapshot():
+                    break
+        finally:
+            worker_connection.close()
+
+        # A local sync of the default library after the poll.
+        synchronizer.sync([candidate])
+
+        assert state.snapshot()["family"].outcome == "applied"
+        assert state.snapshot()["family"].skipped_videos == 1
+        assert len(local_ids) == 1
+        assert [photo.id for photo in repository.list_all("default")] == local_ids
+        assert repository.list_all("family")[0].id != local_ids[0]
+        assert LibraryRepository(server).available_photo_counts().get("family") == 1
+        assert "default" not in state.snapshot()
+    finally:
+        server.close()
