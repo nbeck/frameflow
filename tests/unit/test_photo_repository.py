@@ -4,9 +4,24 @@ from pathlib import Path
 
 import pytest
 
-from frameflow.domain import DisplayEvent, LocalSource, Photo
+from frameflow.domain import (
+    DisplayEvent,
+    Library,
+    LocalSource,
+    Photo,
+    ReferenceSource,
+    reference_photo_id,
+)
 from frameflow.history import RotationHistoryRepository
-from frameflow.storage import PhotoConflictError, PhotoRepository, initialize_database
+from frameflow.storage import (
+    LibraryRepository,
+    PhotoConflictError,
+    PhotoRepository,
+    ReferenceApplyOutcome,
+    ReferenceApplyResult,
+    ReferencePhotoValues,
+    initialize_database,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -329,5 +344,277 @@ def test_detached_photos_are_hidden_from_path_and_id_lookups(tmp_path: Path) -> 
         assert repository.delete_missing(set()) == 1
         assert _rows(database) == [(None, "old", 0)]
         assert database.execute("SELECT photo_id FROM photo_history").fetchall() == [("old",)]
+    finally:
+        database.close()
+
+
+# Reference rows (ADR-0013): apply_reference_changes and reference_rows.
+
+_LINK = "AQ==synthetic-ciphertext"
+_SYNCED_AT = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
+
+
+def _reference_db(tmp_path: Path, *library_ids: str) -> sqlite3.Connection:
+    database = initialize_database(tmp_path / "frameflow.db")
+    for library_id in library_ids or ("smiths",):
+        LibraryRepository(database).add(
+            Library(id=library_id, name=library_id, provider="ck", link_token_enc=_LINK)
+        )
+    return database
+
+
+def _values(
+    asset: str,
+    checksum: str = "sum-1",
+    tag: str = "tag-1",
+    modified_at: datetime | None = None,
+) -> ReferencePhotoValues:
+    return ReferencePhotoValues(
+        provider_asset_id=asset,
+        file_size=1000,
+        width=4032,
+        height=3024,
+        image_format="JPEG",
+        modified_at=modified_at,
+        rendition_checksum=checksum,
+        change_tag=tag,
+    )
+
+
+def _apply(
+    database: sqlite3.Connection,
+    present: list[ReferencePhotoValues],
+    removed: set[str] | None = None,
+    library_id: str = "smiths",
+    link: str | None = _LINK,
+) -> ReferenceApplyResult:
+    return PhotoRepository(database).apply_reference_changes(
+        library_id, link, present, removed or set(), '{"token": "synthetic"}', _SYNCED_AT
+    )
+
+
+def _ref_display(database: sqlite3.Connection, photo_id: str) -> None:
+    RotationHistoryRepository(database).record(
+        "smiths",
+        DisplayEvent(photo_id=photo_id, client_id="kitchen", displayed_at=datetime.now(UTC)),
+    )
+
+
+def test_apply_inserts_new_reference_rows(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    taken = datetime(2025, 7, 4, 9, 30, tzinfo=UTC)
+    try:
+        result = _apply(database, [_values("A/1+x", modified_at=taken), _values("B/2")])
+
+        assert result.outcome is ReferenceApplyOutcome.APPLIED
+        assert (result.inserted, result.updated, result.stale_photo_ids) == (2, 0, ())
+        rows = PhotoRepository(database).reference_rows("smiths")
+        assert {row.photo_id for row in rows} == {
+            reference_photo_id("ck", "smiths", "A/1+x"),
+            reference_photo_id("ck", "smiths", "B/2"),
+        }
+        assert all(row.available and not row.has_history for row in rows)
+        photo = PhotoRepository(database).get_by_id(
+            "smiths", reference_photo_id("ck", "smiths", "A/1+x")
+        )
+        assert photo is not None
+        assert photo.source == ReferenceSource("ck", "A/1+x")
+        assert photo.content_hash == photo.id
+        assert (photo.width, photo.height, photo.file_size) == (4032, 3024, 1000)
+        assert photo.modified_at == taken
+        library = LibraryRepository(database).get("smiths")
+        assert library is not None
+        assert library.last_synced_at == _SYNCED_AT
+        assert library.provider_state == '{"token": "synthetic"}'
+    finally:
+        database.close()
+
+
+def test_apply_uses_synced_at_when_photo_date_is_missing(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        _apply(database, [_values("A")])
+        photo = PhotoRepository(database).get_by_id(
+            "smiths", reference_photo_id("ck", "smiths", "A")
+        )
+        assert photo is not None
+        assert photo.modified_at == _SYNCED_AT
+    finally:
+        database.close()
+
+
+def test_apply_update_keeps_date_and_flags_changed_renditions(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    taken = datetime(2025, 7, 4, tzinfo=UTC)
+    try:
+        _apply(database, [_values("A", modified_at=taken), _values("B"), _values("C")])
+
+        result = _apply(
+            database, [_values("A"), _values("B", checksum="sum-2"), _values("C", tag="tag-2")]
+        )
+
+        assert (result.inserted, result.updated) == (0, 3)
+        assert set(result.stale_photo_ids) == {
+            reference_photo_id("ck", "smiths", "B"),
+            reference_photo_id("ck", "smiths", "C"),
+        }
+        photo = PhotoRepository(database).get_by_id(
+            "smiths", reference_photo_id("ck", "smiths", "A")
+        )
+        assert photo is not None
+        assert photo.modified_at == taken  # a missing date keeps the stored one
+        by_asset = {
+            row.provider_asset_id: row for row in PhotoRepository(database).reference_rows("smiths")
+        }
+        assert (by_asset["B"].rendition_checksum, by_asset["C"].change_tag) == ("sum-2", "tag-2")
+    finally:
+        database.close()
+
+
+def test_apply_removes_rows_by_history(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    shown = reference_photo_id("ck", "smiths", "shown")
+    unseen = reference_photo_id("ck", "smiths", "unseen")
+    try:
+        _apply(database, [_values("shown"), _values("unseen"), _values("kept")])
+        _ref_display(database, shown)
+
+        result = _apply(database, [_values("kept")], {"shown", "unseen", "never-stored"})
+
+        assert (result.removed_kept, result.removed_deleted) == (1, 1)
+        assert set(result.stale_photo_ids) == {shown, unseen}
+        by_id = {row.photo_id: row for row in PhotoRepository(database).reference_rows("smiths")}
+        assert unseen not in by_id
+        assert not by_id[shown].available and by_id[shown].has_history
+        assert PhotoRepository(database).get_by_id("smiths", shown) is None
+        assert database.execute(
+            "SELECT COUNT(*) FROM photo_history WHERE photo_id = ?", (shown,)
+        ).fetchone() == (1,)
+
+        again = _apply(database, [_values("kept")], {"shown"})
+        assert (again.removed_kept, again.removed_deleted, again.stale_photo_ids) == (0, 0, ())
+    finally:
+        database.close()
+
+
+def test_apply_ignores_removal_of_an_asset_that_is_also_present(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        _apply(database, [_values("A")])
+
+        result = _apply(database, [_values("A")], {"A"})
+
+        assert (result.updated, result.removed_kept, result.removed_deleted) == (1, 0, 0)
+        assert [row.available for row in PhotoRepository(database).reference_rows("smiths")] == [
+            True
+        ]
+    finally:
+        database.close()
+
+
+def test_apply_reappearing_asset_keeps_its_history(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    photo_id = reference_photo_id("ck", "smiths", "A")
+    try:
+        _apply(database, [_values("A")])
+        _ref_display(database, photo_id)
+        _apply(database, [], {"A"})
+
+        result = _apply(database, [_values("A")])
+
+        assert (result.reappeared, result.updated, result.inserted) == (1, 1, 0)
+        [row] = PhotoRepository(database).reference_rows("smiths")
+        assert row.photo_id == photo_id and row.available and row.has_history
+    finally:
+        database.close()
+
+
+def test_apply_clears_status_and_accepted_anomaly(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    libraries = LibraryRepository(database)
+    try:
+        libraries.set_status("smiths", "throttled", "anomaly", _SYNCED_AT)
+        assert libraries.accept_sync("smiths")
+
+        _apply(database, [_values("A")])
+
+        library = libraries.get("smiths")
+        assert library is not None
+        assert (library.status, library.status_detail, library.throttled_until) == (
+            "ok",
+            None,
+            None,
+        )
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize(
+    ("library_id", "link", "outcome"),
+    [
+        ("gone", _LINK, ReferenceApplyOutcome.LIBRARY_GONE),
+        ("default", None, ReferenceApplyOutcome.LIBRARY_GONE),
+        ("smiths", "AQ==older-ciphertext", ReferenceApplyOutcome.LINK_CHANGED),
+    ],
+)
+def test_apply_writes_nothing_when_library_changed(
+    tmp_path: Path, library_id: str, link: str | None, outcome: ReferenceApplyOutcome
+) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        result = _apply(database, [_values("A")], library_id=library_id, link=link)
+
+        assert result == ReferenceApplyResult(outcome)
+        assert database.execute(
+            "SELECT COUNT(*) FROM photos WHERE provider_asset_id IS NOT NULL"
+        ).fetchone() == (0,)
+        library = LibraryRepository(database).get("smiths")
+        assert library is not None
+        assert library.last_synced_at is None
+    finally:
+        database.close()
+
+
+def test_same_asset_in_two_libraries_is_two_photos(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path, "smiths", "joneses")
+    try:
+        _apply(database, [_values("A")], library_id="smiths")
+        _apply(database, [_values("A")], library_id="joneses")
+
+        [smiths] = PhotoRepository(database).reference_rows("smiths")
+        [joneses] = PhotoRepository(database).reference_rows("joneses")
+        assert smiths.photo_id != joneses.photo_id
+    finally:
+        database.close()
+
+
+def test_reference_rows_coexist_with_local_rows(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        PhotoRepository(database).upsert(_photo("a" * 64, "/photos/local.jpg"))
+        _apply(database, [_values("A")])
+
+        assert PhotoRepository(database).reference_rows("family") == []
+        assert len(PhotoRepository(database).reference_rows("smiths")) == 1
+        assert PhotoRepository(database).count() == 2
+    finally:
+        database.close()
+
+
+def test_apply_rolls_back_on_integrity_error(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    clash = reference_photo_id("ck", "smiths", "B")
+    try:
+        # A local row that already holds the content_hash the new reference row needs.
+        PhotoRepository(database).upsert(_photo(clash, "/photos/clash.jpg"))
+
+        with pytest.raises(sqlite3.IntegrityError):
+            _apply(database, [_values("A"), _values("B")])
+
+        assert PhotoRepository(database).reference_rows("smiths") == []
+        library = LibraryRepository(database).get("smiths")
+        assert library is not None
+        assert library.last_synced_at is None
+        assert not database.in_transaction
     finally:
         database.close()

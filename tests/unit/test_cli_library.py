@@ -404,7 +404,7 @@ def test_schema_mismatch_exits_3_without_migrating(cli: Cli, env: Env) -> None:
     result = cli("library", "list")
 
     assert result.code == 3
-    assert "database schema v6 does not match this FrameFlow (v7)" in result.err
+    assert "database schema v6 does not match this FrameFlow (v8)" in result.err
     connection = sqlite3.connect(env.db)
     assert connection.execute("SELECT version FROM schema_version").fetchone() == (6,)
     connection.close()

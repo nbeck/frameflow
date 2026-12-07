@@ -19,7 +19,7 @@ from .schema import (
 _logger = get_logger("frameflow.storage")
 
 # The photos columns as shipped at v6, frozen for the v5 -> v6 rebuild. PHOTOS_TABLE_COLUMNS
-# has moved on (v7 appends provider_asset_id), and each step must build the schema of the
+# has moved on (v7 and v8 append columns), and each step must build the schema of the
 # version it stamps.
 _V6_PHOTOS_COLUMNS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -170,6 +170,23 @@ def _add_libraries(connection: sqlite3.Connection) -> None:
         raise
 
 
+def _add_change_detection_columns(connection: sqlite3.Connection) -> None:
+    """v7 -> v8: photos.rendition_checksum and photos.change_tag for reference sync (ADR-0013).
+
+    Both are NULL for every existing row. Like the v7 step, the step leaves its transaction
+    open so migrate() stamps v8 in the same commit.
+    """
+
+    connection.commit()
+    connection.execute("BEGIN")
+    try:
+        connection.execute("ALTER TABLE photos ADD COLUMN rendition_checksum TEXT")
+        connection.execute("ALTER TABLE photos ADD COLUMN change_tag TEXT")
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def _execute_statements(connection: sqlite3.Connection, script: str) -> None:
     """Run each statement of a script without executescript, which would commit first."""
 
@@ -192,6 +209,7 @@ _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     4: _add_available_column,
     5: _make_source_path_nullable,
     6: _add_libraries,
+    7: _add_change_detection_columns,
 }
 
 

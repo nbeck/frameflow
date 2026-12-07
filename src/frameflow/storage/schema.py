@@ -1,11 +1,14 @@
 """SQLite schema definitions for FrameFlow."""
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # source_path is NULL for a detached photo: one whose path now holds different content but
 # that keeps its ID and display history until its content reappears (ADR-0012).
 # provider_asset_id is the reference provider's stable asset ID, NULL for local rows
-# (ADR-0013). It is the last column, because the v6 -> v7 step appends it with ALTER TABLE.
+# (ADR-0013). rendition_checksum and change_tag (v8) are the provider's change signals for a
+# reference row, NULL for local rows: when either changes, the display JPEG is re-rendered
+# (ADR-0013, rule 3). Reference rows store the photo's date in modified_at. Columns added by
+# ALTER TABLE come last, in the order their steps append them.
 PHOTOS_TABLE_COLUMNS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     library_id TEXT NOT NULL,
@@ -19,7 +22,9 @@ PHOTOS_TABLE_COLUMNS = """
     available INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    provider_asset_id TEXT
+    provider_asset_id TEXT,
+    rendition_checksum TEXT,
+    change_tag TEXT
 """
 
 PHOTOS_INDEXES_SQL = """
