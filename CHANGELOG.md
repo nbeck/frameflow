@@ -17,6 +17,13 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   `^[a-z0-9-]{1,32}$`, and `LibraryRepository` (get, list, add, delete; the default library
   cannot be deleted).
 
+### Fixed
+
+- The error for an older `www.icloud.com/sharedalbum` link no longer tells the owner to copy a
+  fresh link (older albums keep the legacy format until upgraded). It now tells the owner to
+  choose Upgrade Album in Photos and send the upgraded album's link; the album owner notice and
+  security guide match.
+
 ### Upgrade notes
 
 - **Schema v7.** The first start on this version migrates the database from v6 to v7 and
