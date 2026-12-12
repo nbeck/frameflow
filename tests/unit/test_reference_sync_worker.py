@@ -402,8 +402,9 @@ def test_throttled_pause_follows_a_longer_retry_after(world: World) -> None:
 
     world.run_until_polled(worker, 1)
 
-    assert worker._paused_until is not None
-    assert worker._paused_until - world.clock.t == pytest.approx(600.0, abs=1.0)
+    paused_until = worker._pause.paused_until()
+    assert paused_until is not None
+    assert paused_until - world.clock.t == pytest.approx(600.0, abs=1.0)
 
 
 def test_revoked_link_degrades_and_keeps_polling(world: World) -> None:

@@ -1,6 +1,7 @@
 """Photo orchestration service."""
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,14 +12,16 @@ from frameflow.domain import DisplayEvent, Photo
 from frameflow.history import PhotoNotInLibraryError, RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
 from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.reference_fetch import FetchFailed, FetchJob, ReferenceFetcher
 from frameflow.storage import PhotoRepository
 
 _logger = get_logger("frameflow.services.photos")
 
-# Serializes the read-history / select / prepare / record sequence across all concurrent
-# requests.  Without this, two threads can both read an empty history, both
-# select the same photo, and both write to the shared sqlite3 connection
-# simultaneously (which raises InterfaceError on Python 3.14+).
+# Serializes selection and history across all concurrent requests. Without this, two
+# threads can both read an empty history, both select the same photo, and both write to the
+# shared sqlite3 connection simultaneously (which raises InterfaceError on Python 3.14+).
+# A reference photo's rendition is fetched with the lock released (ADR-0014, "Fetching
+# outside the rotation lock").
 _rotation_lock = threading.Lock()
 
 
@@ -28,6 +31,14 @@ class DisplayImage:
 
     photo: Photo
     path: Path
+
+
+@dataclass(frozen=True)
+class _Miss:
+    """A reference photo selected under the lock whose JPEG must be fetched outside it."""
+
+    photo: Photo
+    job: FetchJob
 
 
 class PhotoService:
@@ -40,12 +51,14 @@ class PhotoService:
         selection_service: PhotoSelectionService,
         display_images: DisplayImageCache | None = None,
         display_failures: DisplayFailures | None = None,
+        reference_fetcher: ReferenceFetcher | None = None,
     ) -> None:
         self._photo_repository = photo_repository
         self._history_repository = history_repository
         self._selection_service = selection_service
         self._display_images = display_images
         self._display_failures = display_failures or DisplayFailures()
+        self._reference_fetcher = reference_fetcher
 
     def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         """Return a readable photo in a library by its canonical ID."""
@@ -71,8 +84,10 @@ class PhotoService:
 
         The JPEG exists on disk before the display event is recorded. Photos whose source
         file is missing are marked unavailable and skipped; photos that fail to decode are
-        recorded in the display failures and skipped. Returns None only if no photo can be
-        served.
+        recorded in the display failures and skipped. A reference photo with no cached JPEG
+        is fetched from its provider outside the rotation lock when a fetcher is set; after
+        one failed fetch, or while Apple is paused, only cached photos are picked. Returns
+        None only if no photo can be served.
         """
 
         if self._display_images is None:
@@ -89,73 +104,180 @@ class PhotoService:
         *,
         skip_failed: bool,
     ) -> DisplayImage | None:
-        with _rotation_lock:
-            photos = self._photo_repository.list_all(library_id)
-            history = self._history_repository.recent_for_client(library_id, client_id)
-            # Photos skipped for this request: missing files, photos with no original to
-            # serve, and decode failures. Each pass removes one candidate.
-            skipped_ids: set[str] = set()
+        # Photos skipped for this request: missing files, photos with no original to serve,
+        # and decode or fetch failures.
+        skipped_ids: set[str] = set()
+        cached_only = False
+        while True:
+            # 1. Under the lock: select; serve a cached or local photo at once.
+            with _rotation_lock:
+                picked = self._pick(
+                    library_id, client_id, prepare, skipped_ids, skip_failed, cached_only
+                )
+            if not isinstance(picked, _Miss):
+                return picked
 
-            while True:
-                candidates = [
-                    photo
-                    for photo in photos
-                    if photo.id not in skipped_ids
-                    and not (skip_failed and self._display_failures.contains(photo.id))
-                ]
-                selected = self._selection_service.next_photo(candidates, history)
-                if selected is None:
-                    return None
+            # 2. Reference miss: fetch and render with the lock released.
+            path = self._fetch_and_store(picked)
+            if path is None:
+                skipped_ids.add(picked.photo.id)
+                cached_only = True
+                continue
 
-                # Only a local photo has a file to check; a reference photo has no path.
-                source_path = selected.source_path
-                if source_path is not None and not source_path.exists():
-                    _logger.warning(
-                        "Photo file missing, skipping: client_id=%s photo_id=%s path=%s",
-                        client_id,
-                        selected.id,
-                        source_path,
-                    )
-                    self._photo_repository.mark_unavailable(library_id, {source_path})
-                    skipped_ids.add(selected.id)
-                    continue
+            # 3. Re-take the lock to record history.
+            with _rotation_lock:
+                self._record(library_id, client_id, picked.photo)
+            return DisplayImage(photo=picked.photo, path=path)
 
+    def _pick(
+        self,
+        library_id: str,
+        client_id: str,
+        prepare: Callable[[Photo], Path],
+        skipped_ids: set[str],
+        skip_failed: bool,
+        cached_only: bool,
+    ) -> DisplayImage | _Miss | None:
+        """Select and serve a photo, or return the reference miss to fetch. Lock held."""
+
+        photos = self._photo_repository.list_all(library_id)
+        history = self._history_repository.recent_for_client(library_id, client_id)
+        fetcher = self._reference_fetcher if skip_failed else None
+        if fetcher is not None and fetcher.pause.active():
+            cached_only = True
+
+        while True:
+            candidates = [
+                photo
+                for photo in photos
+                if photo.id not in skipped_ids
+                and not (skip_failed and self._display_failures.contains(photo.id))
+                and not (fetcher is not None and cached_only and self._needs_fetch(photo))
+            ]
+            selected = self._selection_service.next_photo(candidates, history)
+            if selected is None:
+                return None
+
+            # Only a local photo has a file to check; a reference photo has no path.
+            source_path = selected.source_path
+            if source_path is not None and not source_path.exists():
+                _logger.warning(
+                    "Photo file missing, skipping: client_id=%s photo_id=%s path=%s",
+                    client_id,
+                    selected.id,
+                    source_path,
+                )
+                self._photo_repository.mark_unavailable(library_id, {source_path})
+                skipped_ids.add(selected.id)
+                continue
+
+            if fetcher is not None and self._needs_fetch(selected):
                 try:
-                    path = prepare(selected)
-                except _NoOriginalFileError:
+                    return _Miss(selected, fetcher.prepare(selected))
+                except FetchFailed as exc:
+                    self._fetch_failed(selected, exc, 0.0)
                     skipped_ids.add(selected.id)
-                    continue
-                except DisplayImageError as exc:
-                    _logger.warning(
-                        "Display image generation failed, skipping: client_id=%s photo_id=%s"
-                        " path=%s error=%s",
-                        client_id,
-                        selected.id,
-                        source_path,
-                        exc,
-                    )
-                    self._display_failures.record(selected, exc.error_type)
-                    skipped_ids.add(selected.id)
+                    cached_only = True
                     continue
 
-                try:
-                    self._history_repository.record(
-                        library_id,
-                        DisplayEvent(
-                            photo_id=selected.id,
-                            client_id=client_id,
-                            displayed_at=datetime.now(UTC),
-                        ),
-                    )
-                except PhotoNotInLibraryError:
-                    # The photo left the library after it was selected (for example, sync
-                    # deleted its row). The file is already prepared, so serve it anyway.
-                    _logger.warning(
-                        "Photo left the library before its display was recorded;"
-                        " history not written: photo_id=%s",
-                        selected.id,
-                    )
-                return DisplayImage(photo=selected, path=path)
+            try:
+                path = prepare(selected)
+            except _NoOriginalFileError:
+                skipped_ids.add(selected.id)
+                continue
+            except DisplayImageError as exc:
+                _logger.warning(
+                    "Display image generation failed, skipping: client_id=%s photo_id=%s"
+                    " path=%s error=%s",
+                    client_id,
+                    selected.id,
+                    source_path,
+                    exc,
+                )
+                self._display_failures.record(selected, exc.error_type)
+                skipped_ids.add(selected.id)
+                continue
+
+            self._record(library_id, client_id, selected)
+            return DisplayImage(photo=selected, path=path)
+
+    def _needs_fetch(self, photo: Photo) -> bool:
+        """A reference photo whose display JPEG is not cached yet."""
+
+        return (
+            photo.source_path is None
+            and self._display_images is not None
+            and self._display_images.cached(photo) is None
+        )
+
+    def _fetch_and_store(self, miss: _Miss) -> Path | None:
+        """Fetch, render and store a reference photo's JPEG; None if it cannot be served.
+
+        Runs without the rotation lock. Raises OSError if the JPEG cannot be written.
+        """
+
+        fetcher, cache = self._reference_fetcher, self._display_images
+        if fetcher is None or cache is None:  # _pick returns a miss only when both are set
+            raise RuntimeError("PhotoService has no reference fetcher or display image cache.")
+        started = time.monotonic()
+        try:
+            data = fetcher.fetch(miss.job)
+        except FetchFailed as exc:
+            self._fetch_failed(miss.photo, exc, _ms_since(started))
+            return None
+        fetch_ms = _ms_since(started)
+
+        rendered = time.monotonic()
+        try:
+            jpeg = cache.render_bytes(data)
+        except DisplayImageError:
+            self._fetch_failed(miss.photo, FetchFailed("render_error"), fetch_ms)
+            return None
+        path = cache.store(miss.photo, jpeg)
+        _logger.info(
+            "display fetch library=%s outcome=ok fetch_ms=%d render_ms=%d bytes=%d",
+            miss.photo.library_id,
+            fetch_ms,
+            _ms_since(rendered),
+            len(data),
+        )
+        return path
+
+    def _fetch_failed(self, photo: Photo, exc: FetchFailed, fetch_ms: float) -> None:
+        # Library ID only: never the photo ID, asset ID, URL or token.
+        _logger.warning(
+            "display fetch library=%s outcome=%s fetch_ms=%d",
+            photo.library_id,
+            exc.outcome,
+            fetch_ms,
+        )
+        if exc.record:
+            self._display_failures.record(photo, f"FetchFailed:{exc.outcome}")
+
+    def _record(self, library_id: str, client_id: str, photo: Photo) -> None:
+        """Record a display event. Lock held."""
+
+        try:
+            self._history_repository.record(
+                library_id,
+                DisplayEvent(
+                    photo_id=photo.id,
+                    client_id=client_id,
+                    displayed_at=datetime.now(UTC),
+                ),
+            )
+        except PhotoNotInLibraryError:
+            # The photo left the library after it was selected (for example, sync deleted
+            # its row). The file is already prepared, so serve it anyway.
+            _logger.warning(
+                "Photo left the library before its display was recorded;"
+                " history not written: photo_id=%s",
+                photo.id,
+            )
+
+
+def _ms_since(started: float) -> float:
+    return (time.monotonic() - started) * 1000
 
 
 class _NoOriginalFileError(Exception):

@@ -25,6 +25,7 @@ from frameflow.providers import ReferenceProvider
 from frameflow.providers.cloudkit import CloudKitProvider
 from frameflow.security import LinkCipher, LinkCryptoError
 from frameflow.services import ReferenceSynchronizer, ReferenceSyncOutcome, ReferenceSyncResult
+from frameflow.services.reference_fetch import ApplePause
 from frameflow.storage import BUSY_TIMEOUT_SECONDS, LibraryRepository, open_existing
 
 _logger = get_logger("frameflow.workers.reference_sync")
@@ -133,6 +134,7 @@ class ReferenceSyncWorker:
     - Each next poll is interval x uniform(0.8, 1.2) after the last one.
     - The first poll after startup, then one every 24 hours, is a full re-list.
     - A throttled poll pauses every library until the provider's retry time (at least 60 s).
+      The pause is shared with display fetches: a throttle seen by either stops both.
     - One library failing never stops the others, and the local SyncLoop is separate.
     """
 
@@ -145,6 +147,7 @@ class ReferenceSyncWorker:
         state: ReferenceSyncState,
         *,
         provider_factory: ProviderFactory = _cloudkit_provider,
+        pause: ApplePause | None = None,
         rng: random.Random | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -164,7 +167,8 @@ class ReferenceSyncWorker:
         self._thread: threading.Thread | None = None
         self._schedules: dict[str, _Schedule] = {}
         self._next_refresh: float | None = None
-        self._paused_until: float | None = None
+        # Its own pause on the worker's clock unless the shared one is passed in (the app).
+        self._pause = pause if pause is not None else ApplePause(monotonic)
         self.connection_id: int | None = None  # id() of the worker's connection, for tests
 
     # Thread lifecycle -----------------------------------------------------------------
@@ -229,8 +233,7 @@ class ReferenceSyncWorker:
             self._refresh(connection, now)
             self._next_refresh = now + self._refresh_seconds
 
-        if self._paused_until is None or now >= self._paused_until:
-            self._paused_until = None
+        if not self._pause.active():
             synchronizer = ReferenceSynchronizer(connection, self._cache, clock=self._wall)
             repository = LibraryRepository(connection)
             due = sorted(
@@ -239,7 +242,7 @@ class ReferenceSyncWorker:
                 if s.next_due <= now
             )
             for _, library_id in due:
-                if self._stop_event.is_set() or self._paused_until is not None:
+                if self._stop_event.is_set() or self._pause.active():
                     break
                 self._poll(repository, synchronizer, library_id)
 
@@ -258,8 +261,9 @@ class ReferenceSyncWorker:
 
     def _delay(self, now: float) -> float:
         candidates = [self._next_refresh if self._next_refresh is not None else now]
-        if self._paused_until is not None:
-            candidates.append(self._paused_until)
+        paused_until = self._pause.paused_until()
+        if paused_until is not None:
+            candidates.append(paused_until)
         else:
             candidates.extend(s.next_due for s in self._schedules.values())
         return max(MIN_WAIT_SECONDS, min(candidates) - now)
@@ -348,7 +352,7 @@ class ReferenceSyncWorker:
             if result.throttled_until is not None:
                 remaining = (result.throttled_until - self._wall()).total_seconds()
                 seconds = max(seconds, remaining)
-            self._paused_until = self._monotonic() + seconds
+            self._pause.pause_for(seconds)
             _logger.warning(
                 "Reference sync paused for every library for %.0fs (throttled)", seconds
             )
