@@ -24,8 +24,8 @@ Send a link that starts https://photos.icloud.com/shared/album/. Albums made a w
 may still give an older link that starts https://www.icloud.com/sharedalbum/, even when you copy
 it again. FrameFlow can't read those yet. If yours does, upgrade the album first:
 
-1. Open the album in Photos and choose Upgrade Album. Photos makes the upgraded album and
-   removes the old one.
+1. Open the album in Photos and choose Upgrade Album. Photos makes the upgraded album, adds
+   everyone who followed the old one, and removes the old one.
 2. Copy the upgraded album's link. Check that it starts https://photos.icloud.com/shared/album/,
    then send it to Nate.
 
