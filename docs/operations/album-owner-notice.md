@@ -22,15 +22,12 @@ It never stores your original photos, your file names, or where a photo was take
 
 Send a link that starts https://photos.icloud.com/shared/album/. Albums made a while ago
 may still give an older link that starts https://www.icloud.com/sharedalbum/, even when you copy
-it again. FrameFlow can't read those yet. If yours does, move the photos to a new album:
+it again. FrameFlow can't read those yet. If yours does, upgrade the album first:
 
-1. In Photos on an up-to-date iPhone, iPad or Mac, create a new shared album.
-2. Open the old album, select the photos you want on the frame, then choose Share, then Add to
-   Shared Album, and pick the new album.
-3. Copy the new album's link. Check that it starts https://photos.icloud.com/shared/album/, then
-   send it to Nate.
-
-You can keep the old album as it is. Its comments and subscribers don't move to the new one.
+1. Open the album in Photos and choose Upgrade Album. Photos makes the upgraded album and
+   removes the old one.
+2. Copy the upgraded album's link. Check that it starts https://photos.icloud.com/shared/album/,
+   then send it to Nate.
 
 Your share link is stored encrypted. It is never shown on any screen and never written to a
 log.

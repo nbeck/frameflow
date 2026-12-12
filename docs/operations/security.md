@@ -178,9 +178,8 @@ displays in one transaction, then its display cache. The `default` library canno
 changed or removed. `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps how many reference
 libraries exist. `library list` PHOTOS counts the photos a display can show, matching
 `/status`; `remove` counts every stored row. An older iCloud "Public Website" link
-(`www.icloud.com/sharedalbum/…`) is refused. Older albums keep that link format, so copying the
-link again does not help: until legacy albums are supported (#157), the owner creates a new shared
-album in Photos, adds the photos, and sends its link (steps in the
+(`www.icloud.com/sharedalbum/…`) is refused. Older albums keep that link format until the owner chooses Upgrade Album in
+Photos, which replaces the album with one that has a supported link (steps in the
 [album owner notice](album-owner-notice.md#your-link)).
 
 Displays of a reference library live in the displays table, which stores only the SHA-256 of

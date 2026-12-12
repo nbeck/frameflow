@@ -22,12 +22,10 @@ _LEGACY_PATH = re.compile(r"/(sharedalbum|sharedstreams)(/|$)", re.IGNORECASE)
 _UNSUPPORTED = "not a supported iCloud shared album link"
 _LEGACY = (
     'this is an older iCloud "Public Website" album link; FrameFlow needs a link that starts '
-    "https://photos.icloud.com/shared/album/. Older albums keep this kind of link, so copying it "
-    "again will not help. To move to a supported link, the album owner: (1) in Photos on an "
-    "up-to-date iPhone, iPad or Mac, creates a new shared album; (2) selects the photos in the "
-    "old album and adds them to the new one (Share, then Add to Shared Album); (3) copies the new "
-    "album's link (it starts https://photos.icloud.com/shared/album/) and sends it. The old album "
-    "can stay as it is"
+    "https://photos.icloud.com/shared/album/. Older albums keep this kind of link until they are "
+    "upgraded. Ask the album owner to open the album in Photos and choose Upgrade Album (Photos "
+    "makes the upgraded album and removes the old one), then copy the upgraded album's link and "
+    "send it"
 )
 
 

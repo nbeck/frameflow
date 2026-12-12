@@ -20,9 +20,9 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 ### Fixed
 
 - The error for an older `www.icloud.com/sharedalbum` link no longer tells the owner to copy a
-  fresh link (older albums keep the legacy format). It now gives the steps to move the photos to
-  a new shared album; the album owner notice and security guide match. Legacy album support is
-  tracked in #157.
+  fresh link (older albums keep the legacy format until upgraded). It now tells the owner to
+  choose Upgrade Album in Photos and send the upgraded album's link; the album owner notice and
+  security guide match.
 
 ### Upgrade notes
 
