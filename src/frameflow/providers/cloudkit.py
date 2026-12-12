@@ -651,6 +651,7 @@ class CloudKitProvider:
                     name is not None
                     and record.get("recordType") == "CPLMaster"
                     and record.get("deleted") is not True
+                    and not _flagged_removed(record)
                 ):
                     found[name] = record
         return found
@@ -674,7 +675,7 @@ class CloudKitProvider:
         if record is None:
             raise self._shape_error("records/lookup")
         code = _error_code(record.get("serverErrorCode"))
-        if code == "NOT_FOUND" or record.get("deleted") is True:
+        if code == "NOT_FOUND" or record.get("deleted") is True or _flagged_removed(record):
             raise self._error(RenditionGone, "records/lookup", "photo not in the album", code=code)
         if code is not None:
             self._raise_for_code("records/lookup", response, code, _retry_after(record, response))
@@ -832,7 +833,7 @@ class CloudKitProvider:
             name = _str(record.get("recordName"))
             if name is None:
                 continue
-            if record.get("deleted") is True:
+            if record.get("deleted") is True or _flagged_removed(record):
                 deleted.add(name)
                 continue
             record_type = record.get("recordType")
@@ -1013,6 +1014,16 @@ def _int_value(fields: JsonObject, name: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _flagged_removed(record: JsonObject) -> bool:
+    """True when Apple kept the record but flagged it removed from the album.
+
+    Seen 2026-12-12 (RM5c check): a photo removed from a shared album stays in a full
+    listing as a live CPLMaster and CPLAsset with isDeleted=1 and isExpunged=1.
+    """
+    fields = _fields(record)
+    return any(_int_value(fields, name) for name in ("isDeleted", "isExpunged"))
 
 
 def _reference_name(record: JsonObject, field_name: str) -> str | None:
