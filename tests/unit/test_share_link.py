@@ -75,3 +75,6 @@ def test_rejects_legacy_links(text: str) -> None:
         parse_share_link(text)
     assert "SYNTHETIC" not in str(caught.value)
     assert text not in str(caught.value)
+    assert "new shared album" in str(caught.value)
+    assert "Add to Shared Album" in str(caught.value)
+    assert "copy a fresh link" not in str(caught.value)
