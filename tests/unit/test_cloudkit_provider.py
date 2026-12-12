@@ -361,9 +361,7 @@ def _flag_removed(record: dict[str, Any], flag: str = "isDeleted") -> None:
 
 
 @pytest.mark.parametrize("flag", ["isDeleted", "isExpunged"])
-def test_full_listing_drops_photo_flagged_removed(
-    fake_transport: FakeTransport, flag: str
-) -> None:
+def test_full_listing_drops_photo_flagged_removed(fake_transport: FakeTransport, flag: str) -> None:
     page1 = ck_fixture("changes_full_page1")
     for record in page1["zones"][0]["records"]:
         if record["recordName"] in (master(1), "00000000-0000-4000-8000-000000000001"):
