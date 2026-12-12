@@ -356,6 +356,68 @@ def test_deleted_master_is_removed_but_deleted_entry_is_not(
     assert listing.assets == ()
 
 
+def _flag_removed(record: dict[str, Any], flag: str = "isDeleted") -> None:
+    record.setdefault("fields", {})[flag] = {"value": 1, "type": "INT64"}
+
+
+@pytest.mark.parametrize("flag", ["isDeleted", "isExpunged"])
+def test_full_listing_drops_photo_flagged_removed(
+    fake_transport: FakeTransport, flag: str
+) -> None:
+    page1 = ck_fixture("changes_full_page1")
+    for record in page1["zones"][0]["records"]:
+        if record["recordName"] in (master(1), "00000000-0000-4000-8000-000000000001"):
+            _flag_removed(record, flag)
+    add_resolve(fake_transport)
+    add_changes(fake_transport, ck_response(page1))
+    add_changes(fake_transport, ck_response("changes_full_page2"))
+
+    listing = make(fake_transport).list_changes(ReferenceState())
+
+    assert sorted(by_id(listing)) == sorted(master(n) for n in (2, 3, 5, 6, 7))
+    assert listing.complete is True
+    assert master(1) in listing.removed
+
+
+def test_incremental_master_flagged_removed_is_removed(fake_transport: FakeTransport) -> None:
+    page = ck_fixture("changes_master_only")
+    _flag_removed(page["zones"][0]["records"][0])
+    add_resolve(fake_transport)
+    add_changes(fake_transport, ck_response(page))
+
+    listing = make(fake_transport).list_changes(STORED)
+
+    assert listing.removed == frozenset({master(1)})
+    assert listing.assets == ()
+
+
+def test_flag_zero_is_not_removed(fake_transport: FakeTransport) -> None:
+    page = ck_fixture("changes_master_only")
+    record = page["zones"][0]["records"][0]
+    record["fields"]["isDeleted"] = {"value": 0, "type": "INT64"}
+    record["fields"]["isExpunged"] = {"value": 0, "type": "INT64"}
+    add_resolve(fake_transport)
+    add_changes(fake_transport, ck_response(page))
+
+    listing = make(fake_transport).list_changes(STORED)
+
+    assert listing.removed == frozenset()
+    assert [asset.provider_asset_id for asset in listing.assets] == [master(1)]
+
+
+def test_entry_only_change_whose_master_is_flagged_removed_is_dropped(
+    fake_transport: FakeTransport,
+) -> None:
+    lookup = ck_fixture("lookup_many")
+    for record in lookup["records"]:
+        _flag_removed(record)
+    add_resolve(fake_transport)
+    add_changes(fake_transport, ck_response("changes_entry_only"))
+    fake_transport.add("POST", "/shared/records/lookup", ck_response(lookup))
+
+    assert make(fake_transport).list_changes(STORED).assets == ()
+
+
 def test_lookup_is_batched_by_200(fake_transport: FakeTransport) -> None:
     entry = ck_fixture("changes_entry_only")["zones"][0]["records"][0]
     entries = []
@@ -740,6 +802,18 @@ def test_fetch_deleted_master_is_gone(fake_transport: FakeTransport) -> None:
 
     with pytest.raises(RenditionGone):
         make(fake_transport).fetch_rendition(master(1))
+
+
+def test_fetch_master_flagged_removed_is_gone(fake_transport: FakeTransport) -> None:
+    record = ck_fixture("lookup_one")["records"][0]
+    _flag_removed(record, "isExpunged")
+    add_resolve(fake_transport)
+    add_lookup(fake_transport, ck_response({"records": [record]}))
+
+    with pytest.raises(RenditionGone):
+        make(fake_transport).fetch_rendition(master(1))
+
+    assert downloads(fake_transport) == []
 
 
 @pytest.mark.parametrize(

@@ -37,7 +37,7 @@ from frameflow.providers.cloudkit import (
 LIBRARY_ID = "manual-check"
 DATE_FIELDS = ("originalCreationDate", "assetDate", "addedDate")
 ORIENTATION_FIELDS = ("orientation", "originalOrientation")
-# Field names whose small integer values are printed: deletion and visibility flags only.
+# Flag-like field names whose 0/1 values are counted (never dates or other values).
 FLAG_FIELD = re.compile(r"^is[A-Z]|deleted|hidden|expunged|trash", re.IGNORECASE)
 VIDEO_TYPES = ("com.apple.quicktime-movie", "public.mpeg-4", "public.movie")
 
@@ -58,7 +58,7 @@ class Observations:
         self.calls.append((call, seen))
 
     def add_census(self, records: list[Any]) -> None:
-        """Count field names per record type, and the values of flag-like fields only."""
+        """Count field names per record type, and the 0/1 values of flag-like fields only."""
         number = len(self.calls) + 1
         for record in records:
             if not isinstance(record, dict):
@@ -72,7 +72,7 @@ class Observations:
                 counts[key] += 1
                 if FLAG_FIELD.search(key) and isinstance(field, dict):
                     value = field.get("value")
-                    if isinstance(value, (bool, int)) and not isinstance(value, float):
+                    if isinstance(value, (bool, int)) and value in (0, 1):
                         counts[f"{key}={int(value)}"] += 1
 
 

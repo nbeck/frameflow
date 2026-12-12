@@ -23,6 +23,10 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   fresh link (older albums keep the legacy format until upgraded). It now tells the owner to
   choose Upgrade Album in Photos and send the upgraded album's link; the album owner notice and
   security guide match.
+- Reference sync now removes a photo that was removed from a shared album. Apple keeps the
+  removed photo's records in the listing with `isDeleted` or `isExpunged` set to 1; FrameFlow
+  treated them as present. Flagged records now count as removed, in listings, lookups and
+  image fetches.
 
 ### Upgrade notes
 
