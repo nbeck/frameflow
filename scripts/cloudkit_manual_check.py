@@ -18,7 +18,9 @@ from __future__ import annotations
 import getpass
 import json
 import logging
+import re
 import sys
+from collections import Counter
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -35,6 +37,8 @@ from frameflow.providers.cloudkit import (
 LIBRARY_ID = "manual-check"
 DATE_FIELDS = ("originalCreationDate", "assetDate", "addedDate")
 ORIENTATION_FIELDS = ("orientation", "originalOrientation")
+# Field names whose small integer values are printed: deletion and visibility flags only.
+FLAG_FIELD = re.compile(r"^is[A-Z]|deleted|hidden|expunged|trash", re.IGNORECASE)
 VIDEO_TYPES = ("com.apple.quicktime-movie", "public.mpeg-4", "public.movie")
 
 
@@ -47,9 +51,29 @@ class Observations:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, bool]]] = []
+        # (call number, record type) -> field name -> records having it; flag values counted.
+        self.census: dict[tuple[int, str], Counter[str]] = {}
 
     def add(self, call: str, seen: dict[str, bool]) -> None:
         self.calls.append((call, seen))
+
+    def add_census(self, records: list[Any]) -> None:
+        """Count field names per record type, and the values of flag-like fields only."""
+        number = len(self.calls) + 1
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            record_type = str(record.get("recordType") or "(none)")
+            counts = self.census.setdefault((number, record_type), Counter())
+            counts["(records)"] += 1
+            if record.get("deleted") is True:
+                counts["(deleted=true)"] += 1
+            for key, field in _fields(record).items():
+                counts[key] += 1
+                if FLAG_FIELD.search(key) and isinstance(field, dict):
+                    value = field.get("value")
+                    if isinstance(value, (bool, int)) and not isinstance(value, float):
+                        counts[f"{key}={int(value)}"] += 1
 
 
 def _fields(record: dict[str, Any]) -> dict[str, Any]:
@@ -158,6 +182,10 @@ class RecordingTransport:
                 seen.update(_resolve_seen(body))
             elif call == "changes/zone":
                 seen.update(_changes_seen(body))
+                zones = body.get("zones")
+                zone = zones[0] if isinstance(zones, list) and zones else {}
+                records = zone.get("records") if isinstance(zone, dict) else None
+                self._observations.add_census(records if isinstance(records, list) else [])
             elif call == "lookup":
                 seen.update(_lookup_seen(body))
         self._observations.add(call, seen)
@@ -214,6 +242,11 @@ def run(link_token: str) -> int:
             for name, present in seen.items():
                 print(f"    {name}: {yes(present)}")
         print("  lookup batch of more than one name: not tested")
+        print("field census per changes call (names and flag values only):")
+        for (number, record_type), counts in sorted(observations.census.items()):
+            print(f"  call {number} {record_type}:")
+            for name, count in sorted(counts.items()):
+                print(f"    {name}: {count}")
     return 0
 
 
