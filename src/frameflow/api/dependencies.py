@@ -31,6 +31,7 @@ from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ReferenceFetcher, get_apple_pause
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
     DisplayRepository,
@@ -84,6 +85,14 @@ def get_display_failures() -> DisplayFailures:
 
 
 @lru_cache
+def get_request_budget() -> RequestBudget:
+    """Return the shared Apple request budget (ADR-0014, RM7a), in memory."""
+
+    settings = get_settings()
+    return RequestBudget(settings.apple_budget_per_library_per_hour, settings.apple_budget_per_hour)
+
+
+@lru_cache
 def get_reference_fetcher() -> ReferenceFetcher | None:
     """Return the shared request-path rendition fetcher (ADR-0014, RM6a).
 
@@ -99,6 +108,7 @@ def get_reference_fetcher() -> ReferenceFetcher | None:
         LibraryRepository(get_database_connection()),
         cipher_from_key(key),
         get_apple_pause(),
+        budget=get_request_budget(),
     )
 
 

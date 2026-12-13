@@ -264,12 +264,16 @@ class CloudKitProvider:
         transport: Transport | None = None,
         download_transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_request: Callable[[], None] | None = None,
     ) -> None:
         """transport carries the API calls; download_transport the rendition GETs.
 
         By default each is its own UrllibTransport, and the download one follows redirects
         only to the CDN host. A given transport is used for downloads too unless
         download_transport is also given (tests script both through one fake).
+
+        on_request is called once for every HTTP request made (API calls and downloads), so a
+        caller can keep a request budget (RM7a).
         """
 
         if not link_token or not link_token.strip():
@@ -285,6 +289,7 @@ class CloudKitProvider:
         else:
             self._download_transport = UrllibTransport((DOWNLOAD_HOST_SUFFIX,))
         self._clock = clock
+        self._on_request = on_request
         self._logger = logging.getLogger(LOGGER_NAME)
         self._anon_token: str | None = None
         self._token_issued_at = 0.0
@@ -401,6 +406,11 @@ class CloudKitProvider:
                 logging.INFO, "cloudkit download gone library=%s lookup again", self.library_id
             )
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _count_request(self) -> None:
+        self._counts.requests += 1
+        if self._on_request is not None:
+            self._on_request()
 
     # --- redaction ---
 
@@ -702,7 +712,7 @@ class CloudKitProvider:
             headers={"user-agent": "frameflow"},
             max_bytes=DOWNLOAD_MAX_BYTES,
         )
-        self._counts.requests += 1
+        self._count_request()
         failure: str | None = None
         response: HttpResponse | None = None
         started = self._clock()
@@ -734,7 +744,7 @@ class CloudKitProvider:
             headers={"content-type": "text/plain", "user-agent": "frameflow"},
             body=json.dumps(body).encode(),
         )
-        self._counts.requests += 1
+        self._count_request()
         failure: str | None = None
         response: HttpResponse | None = None
         started = self._clock()

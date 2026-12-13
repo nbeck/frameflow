@@ -12,6 +12,7 @@ from frameflow.api.dependencies import (
     get_display_image_cache,
     get_prefetcher,
     get_reference_fetcher,
+    get_request_budget,
 )
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
@@ -20,6 +21,7 @@ from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
 from frameflow.services.reference_fetch import get_apple_pause
+from frameflow.storage import ApplePauseStore
 from frameflow.workers import (
     ReferenceSyncWorker,
     SyncLoop,
@@ -50,6 +52,7 @@ def start_reference_worker(settings: Settings, references: int) -> ReferenceSync
         interval_seconds=settings.reference_sync_interval_seconds,
         state=get_reference_sync_state(),
         pause=get_apple_pause(),  # shared with display fetches
+        budget=get_request_budget(),  # counts display fetches too
     )
     worker.start()
     _logger.info(
@@ -93,6 +96,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "No display tokens configured: every display request will get 401 "
                 "(set FRAMEFLOW_DISPLAY_TOKENS or run frameflow admin display add)"
             )
+    # RM7a: a pause Apple asked for survives a restart. Before the worker or any display
+    # request can call Apple.
+    get_apple_pause().attach_store(ApplePauseStore(Path(settings.database_path)))
     # Before the sync loop starts and before the first request (uvicorn serves none until
     # lifespan startup returns).
     moved = get_display_image_cache().move_legacy_files()

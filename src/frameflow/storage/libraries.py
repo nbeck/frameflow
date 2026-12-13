@@ -27,6 +27,13 @@ _COLUMNS = """
 """
 
 
+class _Unguarded:
+    """Marker type: set_status was called without a link guard."""
+
+
+_UNGUARDED = _Unguarded()
+
+
 class LibraryExistsError(Exception):
     """Raised when a library is added with an ID that is already stored."""
 
@@ -227,25 +234,34 @@ class LibraryRepository:
         status: str,
         detail: str | None = None,
         throttled_until: datetime | None = None,
+        *,
+        expected_link_token_enc: str | _Unguarded | None = _UNGUARDED,
     ) -> bool:
-        """Record a sync outcome that wrote no photos. Returns False if there is no such row.
+        """Record a sync outcome that wrote no photos. Returns False if nothing was written.
 
         status is "ok", "degraded", "revoked" or "throttled"; detail is a short code such as
         "anomaly", never provider text. A successful sync sets status through
         PhotoRepository.apply_reference_changes instead.
+
+        A poll passes the link it started with as expected_link_token_enc: if `library
+        set-link` replaced the link meanwhile, the row no longer matches and nothing is
+        written, so a stale poll cannot mark the new link revoked or throttled. False then
+        means no such row or a changed link; get() tells them apart.
         """
 
-        cursor = self._connection.execute(
-            """
+        query = """
             UPDATE libraries
             SET status = ?,
                 status_detail = ?,
                 throttled_until = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-            """,
-            (status, detail, _format(throttled_until), library_id),
-        )
+            """
+        params: list[object] = [status, detail, _format(throttled_until), library_id]
+        if not isinstance(expected_link_token_enc, _Unguarded):
+            query += " AND link_token_enc IS ?"  # IS: a NULL link matches a NULL link
+            params.append(expected_link_token_enc)
+        cursor = self._connection.execute(query, params)
         self._connection.commit()
         return cursor.rowcount > 0
 

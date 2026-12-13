@@ -32,6 +32,7 @@ from frameflow.providers import (
 )
 from frameflow.security import LinkCipher
 from frameflow.services import ReferenceSynchronizer, ReferenceSyncOutcome, ReferenceSyncResult
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import (
     BUSY_TIMEOUT_SECONDS,
     LibraryRepository,
@@ -752,3 +753,89 @@ def test_stop_ends_a_round_of_due_polls(world: World) -> None:
     worker.tick(world.connection)
 
     assert world.factory.polled() == ["a"]
+
+
+# --- Apple request budgets and the link guard (RM7a) -------------------------------------
+
+
+def _budget(world: World, per_library: int = 3, global_limit: int = 100) -> RequestBudget:
+    return RequestBudget(per_library, global_limit, monotonic=world.clock.monotonic)
+
+
+def test_spent_library_budget_skips_the_poll_and_reschedules(world: World) -> None:
+    world.add("a")
+    world.add("b")
+    budget = _budget(world)
+    for _ in range(3):
+        budget.record("a")
+    worker = world.worker(budget=budget)
+    worker.tick(world.connection)
+    world.clock.advance(700.0)  # past both first polls
+
+    worker.tick(world.connection)
+
+    assert world.factory.polled() == ["b"]  # only the library with budget left
+    wait = budget.wait_seconds("a")
+    assert wait > 0
+    assert schedules(worker)["a"].next_due == pytest.approx(world.clock.t + wait)
+
+
+def test_spent_global_budget_skips_every_poll(world: World) -> None:
+    world.add("a")
+    world.add("b")
+    budget = _budget(world, per_library=50, global_limit=2)
+    budget.record("other")
+    budget.record("other")
+    worker = world.worker(budget=budget)
+    worker.tick(world.connection)
+    world.clock.advance(700.0)
+
+    delay = worker.tick(world.connection)
+
+    assert world.factory.calls == []
+    assert delay > 1.0  # pushed out, not a tight retry loop
+
+
+def test_a_budget_hold_logs_scope_without_secrets(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    world.add("a")
+    budget = _budget(world, per_library=1)
+    budget.record("a")
+    worker = world.worker(budget=budget)
+    worker.tick(world.connection)
+    world.clock.advance(700.0)
+
+    worker.tick(world.connection)
+
+    assert "library Apple request budget spent" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_the_poll_runs_once_the_budget_frees(world: World) -> None:
+    world.add("a")
+    budget = _budget(world, per_library=1)
+    budget.record("a")
+    worker = world.worker(budget=budget)
+    worker.tick(world.connection)
+    world.clock.advance(700.0)
+    worker.tick(world.connection)
+    assert world.factory.calls == []
+
+    world.clock.advance(3600.0)
+    worker.tick(world.connection)
+
+    assert world.factory.polled() == ["a"]
+
+
+def test_undecryptable_link_does_not_degrade_a_replaced_link(world: World) -> None:
+    world.add("a", token=None)  # a stored row without a usable link
+    stale = world.library("a")
+    LibraryRepository(world.connection).set_link("a", world.cipher.encrypt("a", SECRET))
+    fresh = world.library("a")
+
+    token = world.worker()._decrypt(LibraryRepository(world.connection), stale)
+
+    assert token is None
+    assert world.library("a") == fresh  # the new link's status is untouched
