@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,10 @@ RECIPE_VERSION = 1
 
 _logger = get_logger("frameflow.derivatives.display")
 
+# A file served or stored this recently is never evicted: it may be about to be served
+# (ADR-0014, "Display cache cap and purge").
+EVICT_GRACE_SECONDS = 60.0
+
 # Before RM2b, display JPEGs sat directly under the recipe folder: <xx>/<64 hex>.jpg.
 _LEGACY_SHARD = re.compile(r"[0-9a-f]{2}")
 _LEGACY_FILE = re.compile(r"[0-9a-f]{64}\.jpg")
@@ -49,9 +54,13 @@ class DisplayImageError(Exception):
 class DisplayImageCache:
     """Generate and reuse display JPEGs, keyed by content hash and recipe."""
 
-    def __init__(self, root: Path, max_edge: int) -> None:
+    def __init__(self, root: Path, max_edge: int, reference_cap_bytes: int | None = None) -> None:
         self._max_edge = max_edge
         self._directory = root / "display" / f"max{max_edge}-q{JPEG_QUALITY}-v{RECIPE_VERSION}"
+        self._reference_cap_bytes = reference_cap_bytes
+        # Makes "touch" and "re-check, then delete" exclusive, so a file touched for serving
+        # is never deleted by an eviction that chose it a moment earlier.
+        self._touch_lock = threading.Lock()
 
     def path_for(self, photo: Photo) -> Path:
         """Return where the display JPEG for a photo is stored.
@@ -156,6 +165,97 @@ class DisplayImageCache:
         target = self.path_for(photo)
         _write_atomically(target, jpeg)
         return target
+
+    def touch(self, path: Path) -> bool:
+        """Mark a cached JPEG as served now (its mtime is "last served"). False if it is gone."""
+
+        with self._touch_lock:
+            try:
+                os.utime(path)
+            except OSError:
+                return False
+        return True
+
+    def evict_library(self, library_id: str, keep: Path) -> int:
+        """Delete a reference library's least recently served JPEGs until it fits the cap.
+
+        Call after each store of a reference photo. Never touches the default (local)
+        library, keep, temporary files, or any file served or stored within the grace
+        period. Only this library's folder is read. Returns how many files were deleted and
+        never raises. Log lines carry the library ID and counts only (file names are photo
+        IDs).
+        """
+
+        cap = self._reference_cap_bytes
+        if cap is None or library_id == DEFAULT_LIBRARY_ID:
+            return 0
+        started = time.monotonic()
+        scan_started = time.time()
+        files, total, errors = self._scan(self._directory / library_id)
+        if total <= cap:
+            return 0
+
+        grace_line = scan_started - EVICT_GRACE_SECONDS
+        removed = 0
+        freed = 0
+        for mtime, size, path in sorted(files):
+            if total <= cap:
+                break
+            if mtime > grace_line or path == keep:
+                continue
+            with self._touch_lock:
+                try:
+                    if path.stat().st_mtime > grace_line:
+                        continue  # served since the scan
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    errors += 1
+                    continue
+            removed += 1
+            freed += size
+            total -= size
+        if removed or errors:
+            _logger.info(
+                "display cache evict library=%s removed=%d freed_kb=%d total_mb=%d"
+                " scan_ms=%d over_cap=%d errors=%d",
+                library_id,
+                removed,
+                freed // 1024,
+                total // (1024 * 1024),
+                (time.monotonic() - started) * 1000,
+                int(total > cap),
+                errors,
+            )
+        return removed
+
+    @staticmethod
+    def _scan(folder: Path) -> tuple[list[tuple[float, int, Path]], int, int]:
+        """Return (mtime, size, path) of every JPEG under folder/<shard>/, the total size and
+        the count of errors. Temporary files (".*.tmp") are writes in progress: skipped."""
+
+        files: list[tuple[float, int, Path]] = []
+        total = 0
+        errors = 0
+        try:
+            shards = [entry for entry in os.scandir(folder) if entry.is_dir()]
+        except OSError:
+            return files, total, 1
+        for shard in shards:
+            try:
+                entries = list(os.scandir(shard.path))
+            except OSError:
+                errors += 1
+                continue
+            for entry in entries:
+                if entry.name.startswith(".") or not entry.name.endswith(".jpg"):
+                    continue
+                try:
+                    stat = entry.stat()
+                except OSError:
+                    continue  # deleted since the listing
+                files.append((stat.st_mtime, stat.st_size, Path(entry.path)))
+                total += stat.st_size
+        return files, total, errors
 
     def render_bytes(self, data: bytes) -> bytes:
         """Render an image held in memory (a provider rendition) into a display JPEG.

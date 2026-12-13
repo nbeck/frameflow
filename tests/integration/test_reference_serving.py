@@ -8,18 +8,22 @@ synthetic tokens and asset IDs only.
 import base64
 import io
 import logging
+import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
 
 from frameflow.derivatives import DisplayFailures, DisplayImageCache
-from frameflow.domain import DisplayEvent, Library, Photo, reference_photo_id
+from frameflow.domain import DisplayEvent, Library, LocalSource, Photo, reference_photo_id
 from frameflow.history import RotationHistoryRepository
 from frameflow.providers import (
     LinkRevoked,
@@ -34,6 +38,7 @@ from frameflow.rotation import RotationEngine
 from frameflow.security import LinkCipher
 from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ApplePause, FetchJob, ReferenceFetcher
 from frameflow.storage import LibraryRepository, PhotoRepository, initialize_database
 from frameflow.workers import ReferenceSyncState, ReferenceSyncWorker
@@ -74,6 +79,7 @@ class FakeProvider:
     calls: list[str] = field(default_factory=list)
     started: threading.Event = field(default_factory=threading.Event)
     release: threading.Event | None = None
+    hold: str | None = None  # when set, only this asset waits for release
     listing_error: Exception | None = None
     listings: int = 0
     provider: str = "ck"
@@ -87,7 +93,7 @@ class FakeProvider:
     def fetch_rendition(self, provider_asset_id: str) -> bytes:
         self.calls.append(provider_asset_id)
         self.started.set()
-        if self.release is not None:
+        if self.release is not None and self.hold in (None, provider_asset_id):
             self.release.wait(5)
         result = self.results.get(provider_asset_id, _rendition())
         if isinstance(result, Exception):
@@ -133,7 +139,9 @@ class World:
         self.fetchers.append(fetcher)
         return fetcher
 
-    def service(self, fetcher: ReferenceFetcher | None = None) -> PhotoService:
+    def service(
+        self, fetcher: ReferenceFetcher | None = None, prefetcher: Prefetcher | None = None
+    ) -> PhotoService:
         return PhotoService(
             photo_repository=PhotoRepository(self.connection),
             history_repository=RotationHistoryRepository(self.connection),
@@ -141,6 +149,7 @@ class World:
             display_images=self.cache,
             display_failures=self.failures,
             reference_fetcher=fetcher if fetcher is not None else self.fetcher(),
+            prefetcher=prefetcher,
         )
 
     def history(self, client_id: str) -> list[str]:
@@ -490,3 +499,261 @@ def test_link_that_cannot_be_decrypted_fails_without_a_provider_call(world: Worl
     assert world.failures.contains(broken.id)
     assert [f.error for f in world.failures.snapshot()] == ["FetchFailed:link_key"]
     assert world.provider.calls == []
+
+
+# --- Cache cap (RM6b) --------------------------------------------------------------------
+
+
+def _age(path: Path, seconds: float) -> None:
+    when = time.time() - seconds
+    os.utime(path, (when, when))
+
+
+def test_cache_hit_marks_the_file_as_just_served(world: World) -> None:
+    photo = world.add_photo("asset-1", cached=True)
+    path = world.cache.path_for(photo)
+    _age(path, 3600)
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.path == path
+    assert path.stat().st_mtime > time.time() - 60
+
+
+def test_hit_evicted_before_the_touch_is_fetched_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = world.add_photo("asset-1", cached=True)
+    path = world.cache.path_for(photo)
+    real_touch = world.cache.touch
+    touched: list[bool] = []
+
+    def evicted_first(target: Path) -> bool:
+        if not touched:
+            target.unlink()  # another request's eviction wins the race
+        touched.append(real_touch(target))
+        return touched[-1]
+
+    monkeypatch.setattr(world.cache, "touch", evicted_first)
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == photo.id
+    assert world.provider.calls == ["asset-1"]
+    assert path.is_file()
+    assert touched == [False]  # the refetched file is served without a second touch
+    assert world.history("kitchen") == [photo.id]
+
+
+def test_store_over_the_cap_evicts_the_least_recently_served_file(
+    world: World, tmp_path: Path
+) -> None:
+    world.cache = DisplayImageCache(tmp_path / "generated", 1920, reference_cap_bytes=1)
+    stale = world.add_photo("asset-old", cached=True)
+    recent = world.add_photo("asset-recent", cached=True)
+    world.shown("kitchen", stale)
+    world.shown("kitchen", recent)
+    _age(world.cache.path_for(stale), 7200)
+    _age(world.cache.path_for(recent), 30)  # inside the grace period
+    fresh = world.add_photo("asset-new")
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == fresh.id
+    assert served.path.is_file()
+    assert not world.cache.path_for(stale).exists()
+    assert world.cache.path_for(recent).exists()
+
+
+# --- Prefetch (RM6b) ---------------------------------------------------------------------
+
+
+class InlineExecutor(Executor):
+    """Runs each prefetch at once, so it has finished when the request returns."""
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
+
+
+class SpyPrefetcher(Prefetcher):
+    def __init__(self) -> None:
+        super().__init__(InlineExecutor())
+        self.displays: list[str] = []
+
+    def submit(self, display_id: str, work: Callable[[], None]) -> bool:
+        self.displays.append(display_id)
+        return super().submit(display_id, work)
+
+
+def _served_then_next(world: World) -> tuple[Photo, Photo]:
+    """A cached photo the display sees first and an uncached one it would see next."""
+
+    first, second = _ordered(world, "asset-a", "asset-b")
+    return world.add_photo(first, cached=True), world.add_photo(second)
+
+
+def test_prefetch_caches_the_next_pick_without_writing_history(world: World) -> None:
+    shown, upcoming = _served_then_next(world)
+    service = world.service(prefetcher=SpyPrefetcher())
+
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == shown.id
+    assert world.provider.calls == [upcoming.source.provider_asset_id]  # type: ignore[union-attr]
+    assert world.cache.cached(upcoming) is not None
+    assert world.history("kitchen") == [shown.id]
+
+    following = service.get_next_display_image("family", "kitchen")
+
+    assert following is not None and following.photo.id == upcoming.id
+    assert len(world.provider.calls) == 1  # served from the cache
+    assert world.failures.snapshot() == []
+
+
+def test_prefetch_makes_no_call_while_apple_is_paused(world: World) -> None:
+    shown, upcoming = _served_then_next(world)
+    world.pause.pause_for(600.0)
+
+    served = world.service(prefetcher=SpyPrefetcher()).get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == shown.id
+    assert world.provider.calls == []
+    assert world.cache.cached(upcoming) is None
+
+
+def test_prefetch_throttle_pauses_apple_for_the_next_request(world: World) -> None:
+    shown, upcoming = _served_then_next(world)
+    asset = upcoming.source.provider_asset_id  # type: ignore[union-attr]
+    world.provider.results[asset] = Throttled("slow down", retry_after=3600.0)
+    service = world.service(prefetcher=SpyPrefetcher())
+
+    service.get_next_display_image("family", "kitchen")
+
+    assert world.pause.active()
+    following = service.get_next_display_image("family", "kitchen")
+    assert following is not None and following.photo.id == shown.id  # cached only
+    assert world.provider.calls == [asset]
+    assert world.failures.snapshot() == []
+
+
+@pytest.mark.parametrize(
+    "result",
+    [ProviderUnavailable("down"), TimeoutError("synthetic"), b"not a jpeg"],
+    ids=["provider_unavailable", "unexpected_error", "render_error"],
+)
+def test_prefetch_failure_is_dropped_and_the_serve_path_tries_again(
+    world: World, result: bytes | Exception
+) -> None:
+    shown, upcoming = _served_then_next(world)
+    asset = upcoming.source.provider_asset_id  # type: ignore[union-attr]
+    world.provider.results[asset] = result
+    service = world.service(prefetcher=SpyPrefetcher())
+
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == shown.id
+    assert world.failures.snapshot() == []
+    assert world.history("kitchen") == [shown.id]
+    assert world.cache.cached(upcoming) is None
+
+    del world.provider.results[asset]
+    following = service.get_next_display_image("family", "kitchen")
+    assert following is not None and following.photo.id == upcoming.id
+    assert world.provider.calls == [asset, asset]
+
+
+def test_serving_a_local_photo_submits_no_prefetch(world: World, tmp_path: Path) -> None:
+    original = tmp_path / "local.jpg"
+    original.write_bytes(_rendition())
+    PhotoRepository(world.connection).upsert(
+        Photo(
+            id="hash-l", library_id="default", source=LocalSource(original), content_hash="hash-l"
+        )
+    )
+    spy = SpyPrefetcher()
+
+    served = world.service(prefetcher=spy).get_next_display_image("default", "kitchen")
+
+    assert served is not None and served.photo.id == "hash-l"
+    assert spy.displays == []
+
+
+def test_a_blocked_prefetch_does_not_hold_up_another_display(world: World) -> None:
+    first, second, third = _ordered(world, "asset-a", "asset-b", "asset-c")
+    shown = world.add_photo(first, cached=True)
+    predicted = world.add_photo(second)
+    wanted = world.add_photo(third)
+    world.shown("hall", shown)
+    world.shown("hall", predicted)
+    world.provider.release, world.provider.hold = threading.Event(), second
+    executor = ThreadPoolExecutor(max_workers=1)
+    service = world.service(prefetcher=Prefetcher(executor))
+
+    try:
+        assert service.get_next_display_image("family", "kitchen") is not None
+        assert world.provider.started.wait(5)  # kitchen's prefetch is blocked in the provider
+
+        served = service.get_next_display_image("family", "hall")
+
+        assert served is not None and served.photo.id == wanted.id
+        assert world.provider.calls == [second, third]
+    finally:
+        world.provider.release.set()
+        executor.shutdown(wait=True)
+    assert world.cache.cached(predicted) is not None
+
+
+def test_prefetch_logs_hold_no_token_asset_or_photo_id(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second, third = _ordered(world, "asset-a", "asset-b", "asset-c")
+    world.add_photo(first, cached=True)
+    ok = world.add_photo(second)
+    failing = world.add_photo(third)
+    world.provider.results[third] = ProviderUnavailable("down")
+    service = world.service(prefetcher=SpyPrefetcher())
+    caplog.set_level(logging.INFO)  # prefetch failures log at INFO
+
+    service.get_next_display_image("family", "kitchen")  # serves first, prefetches second
+    service.get_next_display_image("family", "kitchen")  # serves second, prefetches third
+
+    records = [r for r in caplog.records if "display prefetch" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.INFO, logging.INFO]
+    lines = [r.getMessage() for r in records]
+    assert lines[0].startswith("display prefetch library=family outcome=ok fetch_ms=")
+    assert lines[1].startswith("display prefetch library=family outcome=provider_unavailable")
+    for secret in (SECRET, first, second, third, ok.id, failing.id):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [(OSError("disk full"), "store_error"), (RuntimeError("synthetic"), "error")],
+)
+def test_prefetch_store_failure_is_dropped(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    outcome: str,
+) -> None:
+    shown, upcoming = _served_then_next(world)
+    service = world.service(prefetcher=SpyPrefetcher())
+    real_store = world.cache.store
+
+    def store(photo: Photo, jpeg: bytes) -> Path:
+        if photo.id == upcoming.id:
+            raise error
+        return real_store(photo, jpeg)
+
+    monkeypatch.setattr(world.cache, "store", store)
+    caplog.set_level(logging.INFO)  # prefetch failures log at INFO
+
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == shown.id
+    assert f"display prefetch library=family outcome={outcome}" in caplog.text
+    assert world.failures.snapshot() == []
+    assert world.history("kitchen") == [shown.id]

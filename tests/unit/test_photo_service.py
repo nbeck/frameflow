@@ -476,3 +476,18 @@ def test_get_next_display_image_requires_a_cache(tmp_path: Path) -> None:
             service.get_next_display_image("default", "kitchen")
     finally:
         database.close()
+
+
+def test_local_display_hit_is_not_touched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        PhotoRepository(database).upsert(_jpeg_photo(tmp_path / "good.jpg", "hash-b"))
+        service = _display_service(database, tmp_path)
+        touched: list[Path] = []
+        monkeypatch.setattr(DisplayImageCache, "touch", lambda self, path: touched.append(path))
+
+        assert service.get_next_display_image("default", "kitchen") is not None
+        assert service.get_next_display_image("default", "kitchen") is not None  # a cache hit
+        assert touched == []
+    finally:
+        database.close()

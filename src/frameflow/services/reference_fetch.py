@@ -14,6 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from frameflow.domain import Photo, ReferenceSource
 from frameflow.infrastructure.logging import get_logger
@@ -29,6 +30,10 @@ FETCH_WORKERS = 2
 MIN_PAUSE_SECONDS = 60.0  # same floor as the sync worker's throttle pause
 
 ProviderFactory = Callable[[str, str], ReferenceProvider]
+
+# Each lane has its own provider and lock per library, so a prefetch never makes a display's
+# real miss wait behind it (RM6b).
+Lane = Literal["serve", "prefetch"]
 
 
 def _cloudkit_provider(library_id: str, link_token: str) -> ReferenceProvider:
@@ -131,15 +136,15 @@ class ReferenceFetcher:
         self._provider_factory = provider_factory
         self._timeout = timeout
         self._lock = threading.Lock()
-        self._providers: dict[str, _Provider] = {}
+        self._providers: dict[tuple[str, Lane], _Provider] = {}
         self._executor: ThreadPoolExecutor | None = None
 
     @property
     def pause(self) -> ApplePause:
         return self._pause
 
-    def prepare(self, photo: Photo) -> FetchJob:
-        """Return a job for the photo's rendition, reusing the library's provider.
+    def prepare(self, photo: Photo, *, lane: Lane = "serve") -> FetchJob:
+        """Return a job for the photo's rendition, reusing the library's provider in this lane.
 
         The provider is rebuilt when the library row's updated_at changes (a replaced link,
         a status change). Raises FetchFailed if Apple is paused or the link is unusable.
@@ -153,7 +158,7 @@ class ReferenceFetcher:
         if library is None or library.provider == "local" or not library.link_token_enc:
             raise FetchFailed("no_link")
         with self._lock:
-            entry = self._providers.get(library.id)
+            entry = self._providers.get((library.id, lane))
             if entry is None or entry.updated_at != library.updated_at:
                 try:
                     token = self._cipher.decrypt(library.id, library.link_token_enc)
@@ -163,7 +168,7 @@ class ReferenceFetcher:
                     entry = _Provider(library.updated_at, self._provider_factory(library.id, token))
                 finally:
                     del token
-                self._providers[library.id] = entry
+                self._providers[(library.id, lane)] = entry
         return FetchJob(library.id, entry, photo.source.provider_asset_id)
 
     def fetch(self, job: FetchJob) -> bytes:
@@ -181,6 +186,17 @@ class ReferenceFetcher:
             return future.result(timeout=self._timeout)
         except FutureTimeoutError:
             raise FetchFailed("timeout") from None
+
+    def fetch_inline(self, job: FetchJob) -> bytes:
+        """Return the rendition's bytes, calling the provider on the caller's thread.
+
+        For the prefetch thread (RM6b): it never takes a serve pool worker. The provider's
+        own per-request timeout bounds the call. Errors are raised as in fetch().
+        """
+
+        if self._pause.active():
+            raise FetchFailed("paused", record=False)
+        return self._call(job)
 
     def close(self) -> None:
         """Stop the thread pool without waiting for calls in flight."""

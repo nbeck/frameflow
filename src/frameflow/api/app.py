@@ -10,6 +10,7 @@ from frameflow.api.dependencies import (
     check_display_sources,
     get_database_connection,
     get_display_image_cache,
+    get_prefetcher,
     get_reference_fetcher,
 )
 from frameflow.api.health import router as health_router
@@ -110,6 +111,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _logger.info("FrameFlow shutting down")
         if reference_worker is not None:
             reference_worker.stop()
+        # The prefetcher before the fetcher: its queued jobs would call the fetcher.
+        prefetcher = get_prefetcher() if get_prefetcher.cache_info().currsize else None
+        if prefetcher is not None:
+            prefetcher.close()
         fetcher = get_reference_fetcher() if get_reference_fetcher.cache_info().currsize else None
         if fetcher is not None:
             fetcher.close()

@@ -353,6 +353,20 @@ def test_reference_sync_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.unit
+def test_reference_cache_max_mb_defaults_to_1024(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FRAMEFLOW_REFERENCE_CACHE_MAX_MB", raising=False)
+
+    assert Settings(_env_file=None).reference_cache_max_mb == 1024  # type: ignore[call-arg]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", [0, -1])
+def test_reference_cache_max_mb_must_be_positive(value: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(reference_cache_max_mb=value)
+
+
+@pytest.mark.unit
 def test_reference_sync_interval_below_minimum_names_only_the_setting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
