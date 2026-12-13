@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -72,6 +73,28 @@ class DisplayImageCache:
 
         _, body = split_photo_id(photo.id)
         return self._directory / photo.library_id / body[:2] / f"{photo.id}.jpg"
+
+    def remove_library(self, library_id: str) -> bool:
+        """Delete a reference library's whole cache folder. True if a folder was removed.
+
+        Idempotent: a missing folder is not an error. Never touches the default (local)
+        library. Never raises; a folder that cannot be removed is logged (library ID only)
+        and retried by the next sweep.
+        """
+
+        if library_id == DEFAULT_LIBRARY_ID:
+            return False
+        directory = self._directory / library_id
+        if not directory.is_dir():
+            return False
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            _logger.warning(
+                "display cache removal failed library=%s: %s", library_id, type(exc).__name__
+            )
+            return False
+        return True
 
     def move_legacy_files(self) -> int:
         """Move pre-library display JPEGs into the default library's folder; return the count.

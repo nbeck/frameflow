@@ -40,6 +40,10 @@ FIRST_POLL_DELAY_SECONDS = 60.0  # nothing is polled in the first minute after s
 MAX_STAGGER_SECONDS = 600.0  # first polls spread over at most ten minutes
 MIN_THROTTLE_PAUSE_SECONDS = 60.0
 MIN_WAIT_SECONDS = 1.0
+# A first LinkRevoked schedules one confirming poll this long after. Two in a row purge the
+# library, so link-off to purge is at most one interval x 1.2 + this (RM7b).
+REVOKE_CONFIRM_SECONDS = 15 * 60.0
+REVOKED_STATUS = "revoked"
 LINK_KEY_DETAIL = "link_key"
 FAILED_DETAIL = "error"
 
@@ -108,6 +112,8 @@ def reference_worker_decision(settings: Settings, reference_count: int) -> tuple
     """Return (start, reason). The worker starts only when it is enabled, a link key is
     set and at least one reference library exists; otherwise no Apple call is made."""
 
+    if settings.max_reference_libraries == 0:
+        return False, "reference mode is off (FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0)"
     if not settings.reference_sync_enabled:
         return False, "FRAMEFLOW_REFERENCE_SYNC_ENABLED is false"
     if link_key(settings) is None:
@@ -117,10 +123,31 @@ def reference_worker_decision(settings: Settings, reference_count: int) -> tuple
     return True, "enabled"
 
 
+def sweep_revoked_caches(repository: LibraryRepository, cache: DisplayImageCache) -> int:
+    """Remove the cache folder of every revoked reference library; return how many went.
+
+    Idempotent. Heals a crash between a purge's commit and its folder removal (RM7b). The
+    default (local) library is never listed here and never removed.
+    """
+
+    removed = 0
+    for library in repository.reference_libraries():
+        if library.status == REVOKED_STATUS and cache.remove_library(library.id):
+            removed += 1
+    if removed:
+        _logger.info("Reference cache sweep removed %d revoked library folder(s)", removed)
+    return removed
+
+
 @dataclass
 class _Schedule:
     next_due: float
     last_full: float | None = None  # monotonic time of the last applied full re-list
+    # The stored link a LinkRevoked was seen on in the last poll (set only by that poll, so
+    # any other outcome clears it). A second LinkRevoked on the same link purges; a changed
+    # link (set-link) starts the count again.
+    revoke_link: str | None = None
+    next_in: float | None = None  # overrides the usual interval after this poll
 
 
 class ReferenceSyncWorker:
@@ -236,6 +263,9 @@ class ReferenceSyncWorker:
             self._refresh(connection, now)
             self._next_refresh = now + self._refresh_seconds
 
+        # Every tick, paused or not: a crash after a purge's commit leaves a folder to remove.
+        sweep_revoked_caches(LibraryRepository(connection), self._cache)
+
         if not self._pause.active():
             synchronizer = ReferenceSynchronizer(connection, self._cache, clock=self._wall)
             repository = LibraryRepository(connection)
@@ -272,7 +302,12 @@ class ReferenceSyncWorker:
         return True
 
     def _refresh(self, connection: sqlite3.Connection, now: float) -> None:
-        ids = [library.id for library in LibraryRepository(connection).reference_libraries()]
+        # A revoked library stays unpolled until `library set-link` makes it "ok" again.
+        ids = [
+            library.id
+            for library in LibraryRepository(connection).reference_libraries()
+            if library.status != REVOKED_STATUS
+        ]
         for gone in set(self._schedules) - set(ids):
             del self._schedules[gone]
             self._state.forget(gone)
@@ -302,9 +337,12 @@ class ReferenceSyncWorker:
         schedule = self._schedules[library_id]
         started = self._monotonic()
         token: str | None = None
+        previous_revoke = schedule.revoke_link
+        schedule.revoke_link = None  # only a LinkRevoked in this poll sets it again
+        schedule.next_in = None
         try:
             library = repository.get(library_id)
-            if library is None or library.provider == "local":
+            if library is None or library.provider == "local" or library.status == REVOKED_STATUS:
                 self._schedules.pop(library_id, None)
                 self._state.forget(library_id)
                 return
@@ -317,6 +355,8 @@ class ReferenceSyncWorker:
                 )
                 result = self._sync(synchronizer, library, token, full)
                 self._after(library_id, schedule, result, started, full)
+                if result.outcome is ReferenceSyncOutcome.LINK_REVOKED:
+                    self._on_link_revoked(repository, library, schedule, confirming=previous_revoke)
         except Exception as exc:  # one library's failure never stops the others
             _logger.warning(
                 "Reference sync %s failed: %s: %s",
@@ -328,7 +368,8 @@ class ReferenceSyncWorker:
         finally:
             token = None
             if library_id in self._schedules:
-                self._schedules[library_id].next_due = self._monotonic() + self._next_interval()
+                wait = schedule.next_in if schedule.next_in is not None else self._next_interval()
+                self._schedules[library_id].next_due = self._monotonic() + wait
 
     def _decrypt(self, repository: LibraryRepository, library: Library) -> str | None:
         if not library.link_token_enc:
@@ -395,6 +436,38 @@ class ReferenceSyncWorker:
                 result.updated,
                 result.removed_kept + result.removed_deleted,
             )
+
+    def _on_link_revoked(
+        self,
+        repository: LibraryRepository,
+        library: Library,
+        schedule: _Schedule,
+        confirming: str | None,
+    ) -> None:
+        """First LinkRevoked: confirm in 15 minutes. Second in a row on the same link: purge.
+
+        The synchronizer already wrote degraded/link_revoked (guarded by the link). Only sync
+        polls reach here; a fetch or prefetch LinkRevoked never counts (RM7b). The purge
+        commits first and removes the cache folder after; a crash between leaves a folder
+        the next sweep removes.
+        """
+
+        link = library.link_token_enc
+        if confirming is None or confirming != link:
+            schedule.revoke_link = link
+            schedule.next_in = REVOKE_CONFIRM_SECONDS
+            return
+        counts = repository.purge_revoked(library.id, link)
+        if counts is None:  # set-link ran meanwhile: that link starts fresh
+            return
+        _logger.warning(
+            "reference library revoked and purged library=%s photos=%d",
+            library.id,
+            counts.photos,
+        )
+        self._schedules.pop(library.id, None)
+        self._state.forget(library.id)
+        self._cache.remove_library(library.id)
 
     def _next_interval(self) -> float:
         return self._interval * self._rng.uniform(1 - JITTER, 1 + JITTER)
