@@ -14,6 +14,7 @@ from .defaults import (
     DEFAULT_MAX_REFERENCE_LIBRARIES,
     DEFAULT_PHOTO_LIBRARY,
     DEFAULT_PORT,
+    DEFAULT_REFERENCE_CACHE_MAX_MB,
     DEFAULT_REFERENCE_SYNC_ENABLED,
     DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS,
     DEFAULT_SYNC_ENABLED,
@@ -61,3 +62,6 @@ class Settings(BaseSettings):
     # echo the value).
     reference_sync_enabled: bool = Field(default=DEFAULT_REFERENCE_SYNC_ENABLED)
     reference_sync_interval_seconds: int = Field(default=DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS)
+
+    # ADR-0014, RM6b. Megabytes per reference library; must be greater than 0.
+    reference_cache_max_mb: int = Field(default=DEFAULT_REFERENCE_CACHE_MAX_MB, gt=0)

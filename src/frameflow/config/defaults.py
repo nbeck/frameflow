@@ -27,3 +27,7 @@ DEFAULT_MAX_REFERENCE_LIBRARIES = 10
 DEFAULT_REFERENCE_SYNC_ENABLED = False
 DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS = 3600
 MIN_REFERENCE_SYNC_INTERVAL_SECONDS = 900
+
+# ADR-0014, RM6b. Per-library cap on cached display JPEGs of reference libraries; the least
+# recently served files are evicted after each store. Local libraries are never evicted.
+DEFAULT_REFERENCE_CACHE_MAX_MB = 1024

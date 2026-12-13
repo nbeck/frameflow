@@ -29,6 +29,7 @@ from frameflow.scanning import ScanScheduler, SyncState
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ReferenceFetcher, get_apple_pause
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
@@ -71,6 +72,7 @@ def get_display_image_cache() -> DisplayImageCache:
     return DisplayImageCache(
         root=Path(settings.generated_path),
         max_edge=settings.display_max_edge,
+        reference_cap_bytes=settings.reference_cache_max_mb * 1024 * 1024,
     )
 
 
@@ -100,6 +102,16 @@ def get_reference_fetcher() -> ReferenceFetcher | None:
     )
 
 
+@lru_cache
+def get_prefetcher() -> Prefetcher | None:
+    """Return the shared prefetcher of each display's next reference photo (RM6b).
+
+    None when there is no reference fetcher: then nothing is prefetched.
+    """
+
+    return Prefetcher() if get_reference_fetcher() is not None else None
+
+
 def get_photo_service() -> PhotoService:
     """Return the photo service."""
 
@@ -111,6 +123,7 @@ def get_photo_service() -> PhotoService:
         display_images=get_display_image_cache(),
         display_failures=get_display_failures(),
         reference_fetcher=get_reference_fetcher(),
+        prefetcher=get_prefetcher(),
     )
 
 

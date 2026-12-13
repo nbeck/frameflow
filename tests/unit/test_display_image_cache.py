@@ -2,8 +2,10 @@
 
 import io
 import logging
+import os
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -450,3 +452,142 @@ def test_concurrent_stores_of_one_photo_leave_one_valid_file(tmp_path: Path) -> 
     files = list(cache.path_for(photo).parent.iterdir())
     assert files == [cache.path_for(photo)]  # no temporary files left behind
     assert cache.path_for(photo).read_bytes() in jpegs
+
+
+# --- Cache cap: touch and evict_library (RM6b) -------------------------------------------
+
+
+def _aged_file(cache: DisplayImageCache, library_id: str, name: str, age: float) -> Path:
+    """A 1,000-byte cached JPEG for a synthetic photo, last served `age` seconds ago."""
+
+    photo = Photo(
+        id=f"ck-{name * 32}",
+        library_id=library_id,
+        source=ReferenceSource("ck", f"synthetic-{name}"),
+    )
+    path = cache.store(photo, b"j" * 1000)
+    when = time.time() - age
+    os.utime(path, (when, when))
+    return path
+
+
+def test_touch_sets_mtime_to_now_and_reports_a_missing_file(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+    path = _aged_file(cache, "family", "a1", age=3600)
+
+    assert cache.touch(path) is True
+    assert path.stat().st_mtime > time.time() - 5
+
+    path.unlink()
+    assert cache.touch(path) is False
+
+
+def test_evict_deletes_least_recently_served_first(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=2500)
+    oldest = _aged_file(cache, "family", "a1", age=4 * 3600)
+    older = _aged_file(cache, "family", "b2", age=3 * 3600)
+    old = _aged_file(cache, "family", "c3", age=2 * 3600)
+    newest = _aged_file(cache, "family", "d4", age=3600)
+
+    assert cache.evict_library("family", keep=newest) == 2
+
+    assert not oldest.exists()
+    assert not older.exists()
+    assert old.exists()
+    assert newest.exists()
+
+
+def test_evict_under_the_cap_deletes_nothing(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=2000)
+    first = _aged_file(cache, "family", "a1", age=7200)
+    second = _aged_file(cache, "family", "b2", age=3600)
+
+    assert cache.evict_library("family", keep=second) == 0
+    assert first.exists()
+
+
+def test_evict_touches_only_its_own_library(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1000)
+    other = [_aged_file(cache, "other", name, age=9 * 3600) for name in ("e5", "f6")]
+    mine_old = _aged_file(cache, "family", "a1", age=2 * 3600)
+    mine_new = _aged_file(cache, "family", "b2", age=3600)
+
+    assert cache.evict_library("family", keep=mine_new) == 1
+
+    assert not mine_old.exists()
+    assert mine_new.exists()
+    assert all(path.exists() for path in other)  # older, but another library's
+
+
+def test_evict_never_touches_the_local_default_library(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1)
+    local = [_aged_file(cache, "default", name, age=9 * 3600) for name in ("a1", "b2")]
+
+    assert cache.evict_library("default", keep=local[0]) == 0
+    assert all(path.exists() for path in local)
+
+
+def test_evict_without_a_cap_deletes_nothing(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+    files = [_aged_file(cache, "family", name, age=9 * 3600) for name in ("a1", "b2")]
+
+    assert cache.evict_library("family", keep=files[1]) == 0
+    assert all(path.exists() for path in files)
+
+
+def test_evict_keeps_keep_and_recently_served_files(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1)
+    keep = _aged_file(cache, "family", "a1", age=9 * 3600)  # oldest, but the caller's file
+    recent = _aged_file(cache, "family", "b2", age=10)  # inside the grace period
+    old = _aged_file(cache, "family", "c3", age=3600)
+
+    assert cache.evict_library("family", keep=keep) == 1
+
+    assert keep.exists()
+    assert recent.exists()
+    assert not old.exists()
+
+
+def test_evict_ignores_temporary_files(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1500)
+    keep = _aged_file(cache, "family", "a1", age=3600)
+    temporary = keep.parent / ".write-in-progress.tmp"
+    temporary.write_bytes(b"t" * 100_000)
+
+    assert cache.evict_library("family", keep=keep) == 0  # 1,000 bytes counted, not 101,000
+    assert temporary.exists()
+
+
+def test_evict_keeps_a_file_served_after_the_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1)
+    keep = _aged_file(cache, "family", "a1", age=3600)
+    served = _aged_file(cache, "family", "b2", age=7200)
+    real_scan = cache._scan
+
+    def scan_then_serve(folder: Path) -> tuple[list[tuple[float, int, Path]], int, int]:
+        result = real_scan(folder)
+        assert cache.touch(served)  # a display serves it between the scan and the delete
+        return result
+
+    monkeypatch.setattr(cache, "_scan", scan_then_serve)
+
+    assert cache.evict_library("family", keep=keep) == 0
+    assert served.exists()
+
+
+def test_evict_logs_library_and_counts_but_no_file_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920, reference_cap_bytes=1000)
+    old = _aged_file(cache, "family", "a1", age=7200)
+    keep = _aged_file(cache, "family", "b2", age=3600)
+
+    with caplog.at_level(logging.INFO, logger="frameflow.derivatives.display"):
+        cache.evict_library("family", keep=keep)
+
+    assert not old.exists()
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("display cache evict library=family removed=1" in line for line in lines)
+    assert not any("a1a1" in line or "synthetic" in line for line in lines)

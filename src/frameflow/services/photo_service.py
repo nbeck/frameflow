@@ -8,10 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from frameflow.derivatives import DisplayFailures, DisplayImageCache, DisplayImageError
-from frameflow.domain import DisplayEvent, Photo
+from frameflow.domain import DisplayEvent, Photo, ReferenceSource
 from frameflow.history import PhotoNotInLibraryError, RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
 from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import FetchFailed, FetchJob, ReferenceFetcher
 from frameflow.storage import PhotoRepository
 
@@ -52,6 +53,7 @@ class PhotoService:
         display_images: DisplayImageCache | None = None,
         display_failures: DisplayFailures | None = None,
         reference_fetcher: ReferenceFetcher | None = None,
+        prefetcher: Prefetcher | None = None,
     ) -> None:
         self._photo_repository = photo_repository
         self._history_repository = history_repository
@@ -59,6 +61,7 @@ class PhotoService:
         self._display_images = display_images
         self._display_failures = display_failures or DisplayFailures()
         self._reference_fetcher = reference_fetcher
+        self._prefetcher = prefetcher
 
     def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         """Return a readable photo in a library by its canonical ID."""
@@ -92,9 +95,19 @@ class PhotoService:
 
         if self._display_images is None:
             raise RuntimeError("PhotoService was created without a display image cache.")
-        return self._serve_next(
+        served = self._serve_next(
             library_id, client_id, self._display_images.get_or_create, skip_failed=True
         )
+        # After a reference photo, fetch this display's next one in the background (RM6b).
+        # Only queues the job: no I/O and no waiting on the request thread.
+        if (
+            served is not None
+            and isinstance(served.photo.source, ReferenceSource)
+            and self._reference_fetcher is not None
+            and self._prefetcher is not None
+        ):
+            self._prefetcher.submit(client_id, lambda: self._predict_next(library_id, client_id))
+        return served
 
     def _serve_next(
         self,
@@ -198,6 +211,15 @@ class PhotoService:
                 skipped_ids.add(selected.id)
                 continue
 
+            # A reference photo's JPEG mtime is its "last served" time for the cache cap.
+            # If the file was evicted since cached() saw it, the next round sees a miss.
+            if (
+                source_path is None
+                and self._display_images is not None
+                and not self._display_images.touch(path)
+            ):
+                continue
+
             self._record(library_id, client_id, selected)
             return DisplayImage(photo=selected, path=path)
 
@@ -234,6 +256,7 @@ class PhotoService:
             self._fetch_failed(miss.photo, FetchFailed("render_error"), fetch_ms)
             return None
         path = cache.store(miss.photo, jpeg)
+        cache.evict_library(miss.photo.library_id, keep=path)
         _logger.info(
             "display fetch library=%s outcome=ok fetch_ms=%d render_ms=%d bytes=%d",
             miss.photo.library_id,
@@ -242,6 +265,77 @@ class PhotoService:
             len(data),
         )
         return path
+
+    def _predict_next(self, library_id: str, client_id: str) -> None:
+        """Fetch and cache the display's likely next pick. Runs on the prefetch thread.
+
+        Writes no history and records no failure: a failed or wrong prediction costs one
+        rendition call, and the next request serves on the normal path. Throttled still
+        sets the shared pause (in the fetcher). The rotation lock is held only to read and
+        prepare, never during the fetch, render, store or eviction.
+        """
+
+        fetcher, cache = self._reference_fetcher, self._display_images
+        if fetcher is None or cache is None or fetcher.pause.active():
+            return
+        started = time.monotonic()
+        fetch_ms = 0.0
+        try:
+            with _rotation_lock:
+                miss = self._predicted_miss(library_id, client_id, fetcher)
+            if miss is None:
+                return
+            started = time.monotonic()
+            data = fetcher.fetch_inline(miss.job)
+            fetch_ms = _ms_since(started)
+            rendered = time.monotonic()
+            path = cache.store(miss.photo, cache.render_bytes(data))
+            cache.evict_library(library_id, keep=path)
+        except FetchFailed as exc:
+            outcome = exc.outcome
+        except DisplayImageError:
+            outcome = "render_error"
+        except OSError:
+            outcome = "store_error"
+        except Exception:
+            outcome = "error"
+        else:
+            _logger.info(
+                "display prefetch library=%s outcome=ok fetch_ms=%d render_ms=%d bytes=%d",
+                library_id,
+                fetch_ms,
+                _ms_since(rendered),
+                len(data),
+            )
+            return
+        # Library ID only: never the photo ID, asset ID, URL or token.
+        _logger.info(
+            "display prefetch library=%s outcome=%s fetch_ms=%d",
+            library_id,
+            outcome,
+            fetch_ms or _ms_since(started),
+        )
+
+    def _predicted_miss(
+        self, library_id: str, client_id: str, fetcher: ReferenceFetcher
+    ) -> _Miss | None:
+        """The display's next pick if it is a reference photo with no cached JPEG. Lock held.
+
+        Reads only: a photo with a missing file is skipped, not marked unavailable.
+        """
+
+        photos = self._photo_repository.list_all(library_id)
+        history = self._history_repository.recent_for_client(library_id, client_id)
+        candidates = [
+            photo
+            for photo in photos
+            if not self._display_failures.contains(photo.id)
+            and not (photo.source_path is not None and not photo.source_path.exists())
+        ]
+        selected = self._selection_service.next_photo(candidates, history)
+        if selected is None or not self._needs_fetch(selected):
+            return None
+        return _Miss(selected, fetcher.prepare(selected, lane="prefetch"))
 
     def _fetch_failed(self, photo: Photo, exc: FetchFailed, fetch_ms: float) -> None:
         # Library ID only: never the photo ID, asset ID, URL or token.

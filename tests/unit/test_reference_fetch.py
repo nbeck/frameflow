@@ -311,14 +311,71 @@ def test_fetcher_logs_hold_no_token_or_asset_id(
     fetcher.close()
 
 
+# --- Prefetch lane (RM6b) ----------------------------------------------------------------
+
+
+def test_prefetch_lane_has_its_own_provider_and_lock(world: World) -> None:
+    fetcher = world.fetcher()
+
+    serve = fetcher.prepare(_photo())
+    prefetch = fetcher.prepare(_photo(), lane="prefetch")
+
+    assert prefetch.entry is not serve.entry
+    assert prefetch.entry.lock is not serve.entry.lock
+    assert fetcher.prepare(_photo(), lane="prefetch").entry is prefetch.entry  # reused
+    assert len(world.factory.tokens) == 2
+
+
+def test_fetch_inline_runs_on_the_caller_thread_while_the_serve_lane_is_busy(
+    world: World,
+) -> None:
+    fetcher = world.fetcher()
+    serve = fetcher.prepare(_photo())
+    prefetch = fetcher.prepare(_photo(), lane="prefetch")
+    result: list[bytes] = []
+
+    with serve.entry.lock:  # a display's real fetch holds the serve lane
+        worker = threading.Thread(target=lambda: result.append(fetcher.fetch_inline(prefetch)))
+        worker.start()
+        worker.join(5)
+
+    assert result == [b"jpeg-bytes"]
+    assert fetcher._executor is None  # the serve pool was never started
+
+
+def test_fetch_inline_makes_no_call_while_paused(world: World) -> None:
+    fetcher = world.fetcher()
+    job = fetcher.prepare(_photo(), lane="prefetch")
+    world.pause.pause_for(60.0)
+
+    with pytest.raises(FetchFailed) as caught:
+        fetcher.fetch_inline(job)
+
+    assert caught.value.outcome == "paused" and caught.value.record is False
+    assert world.factory.provider.calls == []
+
+
+def test_fetch_inline_throttle_sets_the_shared_pause(world: World) -> None:
+    world.factory.provider.result = Throttled("slow down", retry_after=900.0)
+    fetcher = world.fetcher()
+
+    with pytest.raises(FetchFailed) as caught:
+        fetcher.fetch_inline(fetcher.prepare(_photo(), lane="prefetch"))
+
+    assert caught.value.outcome == "throttled" and caught.value.record is False
+    assert world.pause.paused_until() == 1900.0
+
+
 # --- Wiring ------------------------------------------------------------------------------
 
 
 @pytest.fixture
 def clean_fetcher_cache() -> Iterator[None]:
     dependencies.get_reference_fetcher.cache_clear()
+    dependencies.get_prefetcher.cache_clear()
     yield
     dependencies.get_reference_fetcher.cache_clear()
+    dependencies.get_prefetcher.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -343,5 +400,6 @@ def test_fetcher_is_wired_only_when_reference_sync_is_on_and_a_key_is_set(
     fetcher = dependencies.get_reference_fetcher()
 
     assert (fetcher is not None) is wired
+    assert (dependencies.get_prefetcher() is not None) is wired  # no fetcher, no prefetch
     if fetcher is not None:
         assert fetcher.pause is get_apple_pause()
