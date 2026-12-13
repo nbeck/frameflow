@@ -142,7 +142,8 @@ docker compose up -d --force-recreate
 
 **Back up the key with the database, but store the two apart.** A stolen database alone
 reveals no links. A database without its key means re-entering every link with `set-link`.
-Changing the key has the same effect: every stored link must be entered again.
+Do not just change the key: every stored link would have to be entered again. Use
+`frameflow admin key rotate` instead (see the [reference mode runbook](reference-mode.md#rotate-the-link-key)).
 
 ### Fail closed
 

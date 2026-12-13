@@ -8,7 +8,13 @@ from .database import (
     open_existing,
 )
 from .displays import DisplayExistsError, DisplayRepository, DisplayRow, NoSuchLibraryError
-from .libraries import LibraryExistsError, LibraryLimitError, LibraryRepository, RemovalCounts
+from .libraries import (
+    LibraryExistsError,
+    LibraryLimitError,
+    LibraryRepository,
+    LinkChangedError,
+    RemovalCounts,
+)
 from .migrations import get_schema_version, set_schema_version
 from .photos import (
     PhotoConflictError,
@@ -31,6 +37,7 @@ __all__ = [
     "LibraryExistsError",
     "LibraryLimitError",
     "LibraryRepository",
+    "LinkChangedError",
     "NoSuchLibraryError",
     "PhotoConflictError",
     "PhotoRepository",

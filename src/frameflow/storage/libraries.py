@@ -34,6 +34,14 @@ class _Unguarded:
 _UNGUARDED = _Unguarded()
 
 
+class LinkChangedError(Exception):
+    """A stored link changed (or vanished) while it was being replaced."""
+
+    def __init__(self, library_id: str) -> None:
+        super().__init__(f"library '{library_id}' changed during the update; nothing was written")
+        self.library_id = library_id
+
+
 class LibraryExistsError(Exception):
     """Raised when a library is added with an ID that is already stored."""
 
@@ -218,6 +226,29 @@ class LibraryRepository:
         )
         self._connection.commit()
         return cursor.rowcount > 0
+
+    def replace_links(self, changes: dict[str, tuple[str, str]]) -> None:
+        """Swap stored links in one BEGIN IMMEDIATE transaction (key rotation, RM7c).
+
+        changes maps a library ID to (expected current blob, new blob). If any row is missing
+        or no longer holds its expected blob, nothing is written and LinkChangedError is
+        raised. Only link_token_enc changes: status, state and sync times are untouched.
+        """
+
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            for library_id, (expected, replacement) in changes.items():
+                cursor = self._connection.execute(
+                    "UPDATE libraries SET link_token_enc = ? WHERE id = ? AND provider != 'local'"
+                    " AND link_token_enc IS ?",
+                    (replacement, library_id, expected),
+                )
+                if cursor.rowcount != 1:
+                    raise LinkChangedError(library_id)
+        except BaseException:
+            self._connection.rollback()
+            raise
+        self._connection.commit()
 
     def reference_libraries(self) -> builtins.list[Library]:
         """Return every reference library (provider != 'local'), ordered by ID."""

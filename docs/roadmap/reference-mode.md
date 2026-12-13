@@ -55,7 +55,7 @@ Albums (OS 27 share links) on their displays, without storing originals:
 | RM5c | Reference sync worker | L | Reference libraries fill with metadata rows | RM5b |
 | RM6 | Cache-backed serving path | L | A family's display shows their photos | RM2, RM5 |
 | RM7 | Hardening: budgets, revoke purge, degraded mode | M | Polite, bounded and self-cleaning in production | RM6 |
-| RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v9; no behavior change | RM7 |
+| RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v10; no behavior change | RM7 |
 
 ## RM1: Schema v7 and the library model
 
@@ -471,14 +471,14 @@ These match ADR-0014's out-of-scope list. Any of them needs a new ADR, or an ame
   production for a while. It is a single-purpose PR, and it should not be combined with
   feature work.
 - **Migration it needs.**
-  - Schema v9 (v8 is RM5a's change-detection columns), one new step in `_STEPS`. The usual
-    `<db>.v8.bak` backup runs first.
+  - Schema v10 (v9 is the current schema; RM7 added none), one new step in `_STEPS`. The
+    usual `<db>.v9.bak` backup runs first.
   - `ALTER TABLE photos RENAME COLUMN content_hash TO photo_key`. SQLite (3.25 or later)
     updates the foreign key in `photo_history` to match, and PostgreSQL accepts the same
     statement.
   - Rename the unique index to match, and update `SCHEMA_SQL`, every repository query, the
     domain mapping, `CLAUDE.md`, ADR-0012's and ADR-0013's column names (as pointers), and
     `docs/operations.md`.
-  - Tests: the fresh-vs-migrated schema test for v9; every photo ID and history row survives
+  - Tests: the fresh-vs-migrated schema test for v10; every photo ID and history row survives
     the migration; `PRAGMA foreign_key_list(photo_history)` names `photo_key`.
 - **Size:** M (mostly mechanical, but it touches every photo query).

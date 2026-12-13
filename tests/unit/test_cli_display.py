@@ -394,7 +394,7 @@ def test_help_lists_the_display_group(cli: Cli) -> None:
     group = cli("display", "--help")
 
     assert top.code == 0
-    assert "{library,display}" in top.out
+    assert "{library,display,key}" in top.out
     assert group.code == 0
     assert "{add,list,remove}" in group.out
 

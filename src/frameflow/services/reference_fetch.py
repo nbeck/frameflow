@@ -129,6 +129,15 @@ class ApplePause:
     def active(self) -> bool:
         return self.paused_until() is not None
 
+    def ends_at(self) -> datetime | None:
+        """Return when the pause ends as a UTC wall-clock time, or None when none is active."""
+
+        until = self.paused_until()
+        if until is None:
+            return None
+        remaining = max(0.0, until - self._monotonic())
+        return self._wall() + timedelta(seconds=remaining)
+
 
 _apple_pause = ApplePause()
 
