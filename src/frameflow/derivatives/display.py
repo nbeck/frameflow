@@ -126,41 +126,77 @@ class DisplayImageCache:
         """Return the display JPEG for a photo, generating it if it is not cached.
 
         Raises DisplayImageError if the original cannot be decoded, or if the photo is a
-        reference photo with no cached JPEG (fetching from the provider is not built yet).
+        reference photo with no cached JPEG (fetching it is the ReferenceFetcher's job).
         Raises OSError if the JPEG cannot be written; that is a server problem, not a
         problem with the photo.
         """
 
-        target = self.path_for(photo)
-        if target.is_file():
+        target = self.cached(photo)
+        if target is not None:
             return target
 
         source_path = photo.source_path
         if source_path is None:
             raise DisplayImageError(None, LookupError("no local original to render"))
-        data = self._render(source_path)
-        _write_atomically(target, data)
+        return self.store(photo, self._render(source_path))
+
+    def cached(self, photo: Photo) -> Path | None:
+        """Return the photo's display JPEG if it is already on disk, without rendering."""
+
+        target = self.path_for(photo)
+        return target if target.is_file() else None
+
+    def store(self, photo: Photo, jpeg: bytes) -> Path:
+        """Write a rendered display JPEG for a photo atomically and return its path.
+
+        Two writers of the same photo each write a temporary file and rename it into place,
+        so readers only ever see one complete file.
+        """
+
+        target = self.path_for(photo)
+        _write_atomically(target, jpeg)
         return target
+
+    def render_bytes(self, data: bytes) -> bytes:
+        """Render an image held in memory (a provider rendition) into a display JPEG.
+
+        Same recipe as a local original. Raises DisplayImageError if the bytes cannot be
+        decoded. The result holds no EXIF, GPS or XMP.
+        """
+
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                return self._encode(image)
+        except Exception as exc:
+            raise DisplayImageError(None, exc) from exc
 
     def _render(self, source_path: Path) -> bytes:
         try:
             with Image.open(source_path) as image:
-                if image.format == "JPEG":
-                    # Let libjpeg decode at a reduced scale that still covers the target size.
-                    image.draft(None, _draft_size(image.size, self._max_edge))
-                # pillow-heif applies HEIC rotation when it opens the file and resets the EXIF
-                # and XMP orientation tags to 1, so this cannot rotate a HEIC a second time.
-                # JPEG, PNG and WebP are not rotated on open, so they need it.
-                upright = ImageOps.exif_transpose(image)
-            rgb = upright.convert("RGB")
-            rgb.thumbnail((self._max_edge, self._max_edge))
-            buffer = io.BytesIO()
-            rgb.save(buffer, format="JPEG", quality=JPEG_QUALITY)
+                return self._encode(image)
         except Exception as exc:
             # Pillow and its plugins raise several types for undecodable files (OSError,
             # ValueError, SyntaxError, UnidentifiedImageError), so all of them count.
             raise DisplayImageError(source_path, exc) from exc
 
+    def _encode(self, image: Image.Image) -> bytes:
+        """The one render recipe: upright, RGB, fit within max_edge, JPEG q85, no metadata.
+
+        Pillow writes no EXIF, ICC or XMP to a JPEG unless they are passed to save(), so the
+        source's GPS and camera tags never reach the display file.
+        """
+
+        if image.format == "JPEG":
+            # Let libjpeg decode at a reduced scale that still covers the target size.
+            image.draft(None, _draft_size(image.size, self._max_edge))
+        # pillow-heif applies HEIC rotation when it opens the file and resets the EXIF and XMP
+        # orientation tags to 1, so this cannot rotate a HEIC a second time. JPEG, PNG and
+        # WebP are not rotated on open, so they need it.
+        upright = ImageOps.exif_transpose(image)
+        rgb = upright.convert("RGB")
+        rgb.thumbnail((self._max_edge, self._max_edge))
+        buffer = io.BytesIO()
+        rgb.save(buffer, format="JPEG", quality=JPEG_QUALITY)
         return buffer.getvalue()
 
 

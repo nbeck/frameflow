@@ -1,7 +1,9 @@
 """Display JPEG cache tests (synthetic images only)."""
 
+import io
 import logging
 import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -361,3 +363,90 @@ def test_move_legacy_files_keeps_unmovable_files_and_does_not_raise(
     assert len(warnings) == 1
     assert warnings[0].endswith("moved=1 failed=1")
     assert str(tmp_path) not in warnings[0]
+
+
+# --- Reference renditions (RM6a) --------------------------------------------------------
+
+GPS_IFD = 0x8825
+MAKE = 0x010F
+
+
+def _jpeg_with_gps(size: tuple[int, int] = (2400, 1600)) -> bytes:
+    """A synthetic JPEG carrying camera and GPS EXIF tags, as an Apple rendition might."""
+
+    exif = Image.Exif()
+    exif[MAKE] = "SynthCam"
+    gps = exif.get_ifd(GPS_IFD)
+    gps[1] = "N"
+    gps[2] = (41.0, 52.0, 30.0)
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (10, 200, 90)).save(buffer, format="JPEG", exif=exif.tobytes())
+    data = buffer.getvalue()
+    with Image.open(io.BytesIO(data)) as check:
+        assert check.getexif().get_ifd(GPS_IFD)  # the fixture really has GPS
+    return data
+
+
+def _reference_photo(photo_id: str = "ck-" + "3f" * 32) -> Photo:
+    return Photo(
+        id=photo_id,
+        library_id="family",
+        source=ReferenceSource("ck", "synthetic-asset-1"),
+    )
+
+
+def test_render_bytes_fits_max_edge_and_drops_exif_and_gps(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+
+    jpeg = cache.render_bytes(_jpeg_with_gps())
+
+    with Image.open(io.BytesIO(jpeg)) as image:
+        assert image.format == "JPEG"
+        assert image.size == (1920, 1280)
+        assert not image.getexif()
+        assert "exif" not in image.info
+        assert "xmp" not in image.info
+
+
+def test_render_bytes_raises_display_image_error_for_undecodable_bytes(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+
+    with pytest.raises(DisplayImageError) as caught:
+        cache.render_bytes(b"not an image")
+
+    assert caught.value.source_path is None
+    assert caught.value.error_type == "UnidentifiedImageError"
+
+
+def test_cached_returns_none_until_stored_then_the_path(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+    photo = _reference_photo()
+    assert cache.cached(photo) is None
+
+    path = cache.store(photo, cache.render_bytes(_jpeg_with_gps((64, 48))))
+
+    assert path == cache.path_for(photo)
+    assert cache.cached(photo) == path
+    assert cache.get_or_create(photo) == path  # a cached reference photo needs no original
+
+
+def test_concurrent_stores_of_one_photo_leave_one_valid_file(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, max_edge=1920)
+    photo = _reference_photo()
+    jpegs = [cache.render_bytes(_jpeg_with_gps((64 + i, 48))) for i in range(2)]
+    barrier = threading.Barrier(8)
+
+    def store(index: int) -> None:
+        barrier.wait()
+        for _ in range(20):
+            cache.store(photo, jpegs[index % 2])
+
+    threads = [threading.Thread(target=store, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    files = list(cache.path_for(photo).parent.iterdir())
+    assert files == [cache.path_for(photo)]  # no temporary files left behind
+    assert cache.path_for(photo).read_bytes() in jpegs

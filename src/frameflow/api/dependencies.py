@@ -17,6 +17,7 @@ from frameflow.config import (
     ConfigurationError,
     Settings,
     admin_token,
+    link_key,
     load_settings,
     parse_display_tokens,
 )
@@ -25,8 +26,10 @@ from frameflow.history import RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
 from frameflow.rotation import RotationEngine
 from frameflow.scanning import ScanScheduler, SyncState
+from frameflow.security.link_crypto import cipher_from_key
 from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.reference_fetch import ReferenceFetcher, get_apple_pause
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
     DisplayRepository,
@@ -78,6 +81,25 @@ def get_display_failures() -> DisplayFailures:
     return DisplayFailures()
 
 
+@lru_cache
+def get_reference_fetcher() -> ReferenceFetcher | None:
+    """Return the shared request-path rendition fetcher (ADR-0014, RM6a).
+
+    None unless FRAMEFLOW_REFERENCE_SYNC_ENABLED is true and FRAMEFLOW_LINK_KEY is set: then
+    no display request calls Apple, and a reference photo with no cached JPEG is skipped.
+    """
+
+    settings = get_settings()
+    key = link_key(settings)
+    if not settings.reference_sync_enabled or key is None:
+        return None
+    return ReferenceFetcher(
+        LibraryRepository(get_database_connection()),
+        cipher_from_key(key),
+        get_apple_pause(),
+    )
+
+
 def get_photo_service() -> PhotoService:
     """Return the photo service."""
 
@@ -88,6 +110,7 @@ def get_photo_service() -> PhotoService:
         selection_service=PhotoSelectionService(RotationEngine()),
         display_images=get_display_image_cache(),
         display_failures=get_display_failures(),
+        reference_fetcher=get_reference_fetcher(),
     )
 
 

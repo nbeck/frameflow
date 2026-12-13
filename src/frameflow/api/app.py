@@ -10,6 +10,7 @@ from frameflow.api.dependencies import (
     check_display_sources,
     get_database_connection,
     get_display_image_cache,
+    get_reference_fetcher,
 )
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
@@ -17,6 +18,7 @@ from frameflow.config import Settings, link_key, load_settings, validate_setting
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
+from frameflow.services.reference_fetch import get_apple_pause
 from frameflow.workers import (
     ReferenceSyncWorker,
     SyncLoop,
@@ -46,6 +48,7 @@ def start_reference_worker(settings: Settings, references: int) -> ReferenceSync
         cache=get_display_image_cache(),
         interval_seconds=settings.reference_sync_interval_seconds,
         state=get_reference_sync_state(),
+        pause=get_apple_pause(),  # shared with display fetches
     )
     worker.start()
     _logger.info(
@@ -107,6 +110,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _logger.info("FrameFlow shutting down")
         if reference_worker is not None:
             reference_worker.stop()
+        fetcher = get_reference_fetcher() if get_reference_fetcher.cache_info().currsize else None
+        if fetcher is not None:
+            fetcher.close()
         if sync_loop is not None:
             sync_loop.stop()
 

@@ -1,0 +1,492 @@
+"""Serving reference photos through the display cache (RM6a, ADR-0014).
+
+A display request for a reference photo with no cached JPEG fetches one rendition from the
+provider with the rotation lock released. Every provider here is a fake: no Apple call,
+synthetic tokens and asset IDs only.
+"""
+
+import base64
+import io
+import logging
+import sqlite3
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from frameflow.derivatives import DisplayFailures, DisplayImageCache
+from frameflow.domain import DisplayEvent, Library, Photo, reference_photo_id
+from frameflow.history import RotationHistoryRepository
+from frameflow.providers import (
+    LinkRevoked,
+    ProviderUnavailable,
+    ReferenceListing,
+    ReferenceState,
+    RenditionGone,
+    Throttled,
+    TokenExpired,
+)
+from frameflow.rotation import RotationEngine
+from frameflow.security import LinkCipher
+from frameflow.services import PhotoService
+from frameflow.services.photo_selection import PhotoSelectionService
+from frameflow.services.reference_fetch import ApplePause, FetchJob, ReferenceFetcher
+from frameflow.storage import LibraryRepository, PhotoRepository, initialize_database
+from frameflow.workers import ReferenceSyncState, ReferenceSyncWorker
+
+pytestmark = pytest.mark.integration
+
+KEY_B64 = "S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="  # base64 of b"KEYSYNTH" * 4
+SECRET = "SYNTHLINKTOKEN0123456789"  # noqa: S105 - synthetic
+GPS_IFD = 0x8825
+
+
+def _rendition(color: tuple[int, int, int] = (10, 200, 90)) -> bytes:
+    """A synthetic 2400x1600 JPEG with camera and GPS EXIF tags."""
+
+    exif = Image.Exif()
+    exif[0x010F] = "SynthCam"
+    gps = exif.get_ifd(GPS_IFD)
+    gps[1] = "N"
+    gps[2] = (41.0, 52.0, 30.0)
+    buffer = io.BytesIO()
+    Image.new("RGB", (2400, 1600), color).save(buffer, format="JPEG", exif=exif.tobytes())
+    return buffer.getvalue()
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@dataclass
+class FakeProvider:
+    """Answers fetch_rendition from a per-asset script; records every call."""
+
+    results: dict[str, bytes | Exception] = field(default_factory=dict)
+    calls: list[str] = field(default_factory=list)
+    started: threading.Event = field(default_factory=threading.Event)
+    release: threading.Event | None = None
+    listing_error: Exception | None = None
+    listings: int = 0
+    provider: str = "ck"
+
+    def list_changes(self, state: ReferenceState) -> ReferenceListing:
+        self.listings += 1
+        if self.listing_error is not None:
+            raise self.listing_error
+        raise AssertionError("no listing scripted")
+
+    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+        self.calls.append(provider_asset_id)
+        self.started.set()
+        if self.release is not None:
+            self.release.wait(5)
+        result = self.results.get(provider_asset_id, _rendition())
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@dataclass
+class World:
+    db_path: Path
+    connection: sqlite3.Connection
+    cipher: LinkCipher
+    cache: DisplayImageCache
+    failures: DisplayFailures
+    clock: Clock
+    pause: ApplePause
+    provider: FakeProvider
+    fetchers: list[ReferenceFetcher] = field(default_factory=list)
+
+    def add_photo(self, asset_id: str, *, cached: bool = False) -> Photo:
+        photo_id = reference_photo_id("ck", "family", asset_id)
+        self.connection.execute(
+            "INSERT INTO photos (library_id, source_path, file_size, width, height,"
+            " image_format, modified_at, content_hash, available, provider_asset_id)"
+            " VALUES ('family', NULL, 0, 0, 0, '', '', ?, 1, ?)",
+            (photo_id, asset_id),
+        )
+        self.connection.commit()
+        photo = PhotoRepository(self.connection).get_by_id("family", photo_id)
+        assert photo is not None
+        if cached:
+            self.cache.store(photo, self.cache.render_bytes(_rendition((200, 10, 10))))
+        return photo
+
+    def fetcher(self, timeout: float = 5.0) -> ReferenceFetcher:
+        fetcher = ReferenceFetcher(
+            LibraryRepository(self.connection),
+            self.cipher,
+            self.pause,
+            provider_factory=lambda library_id, token: self.provider,
+            timeout=timeout,
+        )
+        self.fetchers.append(fetcher)
+        return fetcher
+
+    def service(self, fetcher: ReferenceFetcher | None = None) -> PhotoService:
+        return PhotoService(
+            photo_repository=PhotoRepository(self.connection),
+            history_repository=RotationHistoryRepository(self.connection),
+            selection_service=PhotoSelectionService(RotationEngine()),
+            display_images=self.cache,
+            display_failures=self.failures,
+            reference_fetcher=fetcher if fetcher is not None else self.fetcher(),
+        )
+
+    def history(self, client_id: str) -> list[str]:
+        events = RotationHistoryRepository(self.connection).recent_for_client("family", client_id)
+        return [event.photo_id for event in events]
+
+    def shown(self, client_id: str, photo: Photo) -> None:
+        RotationHistoryRepository(self.connection).record(
+            "family", DisplayEvent(photo.id, client_id, datetime.now(UTC))
+        )
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    db_path = tmp_path / "frameflow.db"
+    connection = initialize_database(db_path)
+    cipher = LinkCipher(base64.b64decode(KEY_B64))
+    LibraryRepository(connection).add_reference(
+        Library(
+            id="family",
+            name="Family",
+            provider="ck",
+            link_token_enc=cipher.encrypt("family", SECRET),
+        ),
+        10,
+    )
+    clock = Clock()
+    world = World(
+        db_path,
+        connection,
+        cipher,
+        DisplayImageCache(tmp_path / "generated", 1920),
+        DisplayFailures(),
+        clock,
+        ApplePause(clock),
+        FakeProvider(),
+    )
+    try:
+        yield world
+    finally:
+        if world.provider.release is not None:
+            world.provider.release.set()
+        for fetcher in world.fetchers:
+            fetcher.close()
+        connection.close()
+
+
+def _ordered(world: World, *asset_ids: str) -> list[str]:
+    """The asset IDs sorted the way an empty history picks them (by Photo.id)."""
+
+    return sorted(asset_ids, key=lambda asset: reference_photo_id("ck", "family", asset))
+
+
+def test_cache_hit_makes_no_provider_call(world: World) -> None:
+    photo = world.add_photo("asset-1", cached=True)
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None
+    assert served.photo.id == photo.id
+    assert served.path == world.cache.path_for(photo)
+    assert world.provider.calls == []
+    assert world.history("kitchen") == [photo.id]
+
+
+def test_miss_fetches_once_renders_stores_and_serves_without_exif(world: World) -> None:
+    photo = world.add_photo("asset-1")
+    service = world.service()
+
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None
+    assert served.photo.id == photo.id
+    assert served.path == world.cache.cached(photo)
+    with Image.open(served.path) as image:
+        assert image.size == (1920, 1280)
+        assert not image.getexif()
+        assert "exif" not in image.info
+    assert world.provider.calls == ["asset-1"]
+    assert world.history("kitchen") == [photo.id]
+
+    again = service.get_next_display_image("family", "kitchen")
+    assert again is not None and again.photo.id == photo.id
+    assert world.provider.calls == ["asset-1"]  # the second request was a cache hit
+
+
+def test_rotation_lock_is_not_held_during_a_fetch(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    uncached = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.shown("hall", uncached)  # the hall display has seen the uncached one already
+    world.provider.release = threading.Event()
+    service = world.service()
+    results: dict[str, object] = {}
+
+    kitchen = threading.Thread(
+        target=lambda: results.update(kitchen=service.get_next_display_image("family", "kitchen"))
+    )
+    kitchen.start()
+    assert world.provider.started.wait(5), "the kitchen fetch never started"
+
+    hall = service.get_next_display_image("family", "hall")  # must not wait for the fetch
+
+    assert hall is not None and hall.photo.id == cached.id
+    assert kitchen.is_alive()
+    world.provider.release.set()
+    kitchen.join(5)
+    served = results["kitchen"]
+    assert served is not None and served.photo.id == uncached.id  # type: ignore[attr-defined]
+
+
+def test_two_concurrent_misses_of_one_photo_leave_one_valid_file(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = world.add_photo("asset-1")
+    world.provider.release = threading.Event()
+    fetcher = world.fetcher()
+    service = world.service(fetcher)
+    entered = threading.Semaphore(0)
+    real_fetch = fetcher.fetch
+
+    def spy(job: FetchJob) -> bytes:
+        entered.release()
+        return real_fetch(job)
+
+    monkeypatch.setattr(fetcher, "fetch", spy)
+    results: list[object] = []
+    threads = [
+        threading.Thread(
+            target=lambda client=client: results.append(
+                service.get_next_display_image("family", client)
+            )
+        )
+        for client in ("kitchen", "hall")
+    ]
+    for thread in threads:
+        thread.start()
+    assert entered.acquire(timeout=5) and entered.acquire(timeout=5), "both should miss"
+    world.provider.release.set()
+    for thread in threads:
+        thread.join(5)
+
+    assert [served.photo.id for served in results] == [photo.id, photo.id]  # type: ignore[attr-defined]
+    assert world.provider.calls == ["asset-1", "asset-1"]
+    target = world.cache.path_for(photo)
+    assert list(target.parent.iterdir()) == [target]  # no temporary file left
+    with Image.open(target) as image:
+        image.verify()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [LinkRevoked("x"), ProviderUnavailable("x"), TokenExpired("x"), RenditionGone("x")],
+)
+def test_fetch_error_records_a_failure_and_serves_a_cached_photo(
+    world: World, error: Exception
+) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    failing = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.provider.results[first] = error
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.failures.contains(failing.id)
+    assert [f.error for f in world.failures.snapshot()] == [
+        f"FetchFailed:{type(error).__name__[0].lower()}"
+        + "".join(f"_{c.lower()}" if c.isupper() else c for c in type(error).__name__[1:])
+    ]
+    assert world.history("kitchen") == [cached.id]
+
+
+def test_timeout_records_a_failure_and_serves_a_cached_photo(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    slow = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.provider.release = threading.Event()
+
+    served = world.service(world.fetcher(timeout=0.1)).get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.failures.contains(slow.id)
+    assert [f.error for f in world.failures.snapshot()] == ["FetchFailed:timeout"]
+
+
+def test_after_one_failed_fetch_only_cached_photos_are_tried(world: World) -> None:
+    first, second, third = _ordered(world, "asset-a", "asset-b", "asset-c")
+    world.add_photo(first)
+    world.add_photo(second)
+    world.add_photo(third)
+    world.provider.results = {asset: ProviderUnavailable("down") for asset in (first, second)}
+
+    assert world.service().get_next_display_image("family", "kitchen") is None
+    assert world.provider.calls == [first]  # one fetch per request, then cached only
+
+
+def test_undecodable_rendition_is_a_failure(world: World) -> None:
+    photo = world.add_photo("asset-1")
+    world.provider.results["asset-1"] = b"not an image"
+
+    assert world.service().get_next_display_image("family", "kitchen") is None
+    assert [f.error for f in world.failures.snapshot()] == ["FetchFailed:render_error"]
+    assert world.cache.cached(photo) is None
+
+
+def test_pause_serves_cached_photos_without_calling_the_provider(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    uncached = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.pause.pause_for(600.0)
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.provider.calls == []
+    assert not world.failures.contains(uncached.id)  # a pause is not the photo's fault
+
+
+def test_pause_with_an_empty_cache_serves_nothing(world: World) -> None:
+    world.add_photo("asset-1")
+    world.pause.pause_for(600.0)
+
+    assert world.service().get_next_display_image("family", "kitchen") is None
+    assert world.provider.calls == []
+    assert world.failures.snapshot() == []
+
+
+def test_request_throttle_pauses_the_sync_worker(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    throttled = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.provider.results[first] = Throttled("slow down", retry_after=3600.0)
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert not world.failures.contains(throttled.id)
+    assert world.pause.paused_until() == world.clock.t + 3600.0
+
+    worker = ReferenceSyncWorker(
+        world.db_path,
+        world.cipher,
+        world.cache,
+        3600.0,
+        ReferenceSyncState(),
+        provider_factory=lambda library_id, token: world.provider,
+        pause=world.pause,
+        monotonic=world.clock,
+    )
+    worker.tick(world.connection)
+    world.clock.t += 700.0  # past the first poll's due time (at most 60 s + 600 s)
+    worker.tick(world.connection)
+    assert world.provider.listings == 0  # paused: the worker made no Apple call
+
+    world.clock.t += 3600.0
+    world.provider.listing_error = ProviderUnavailable("down")
+    worker.tick(world.connection)
+    assert world.provider.listings == 1  # the pause ended
+
+
+def test_worker_throttle_pauses_request_fetches(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    world.provider.listing_error = Throttled("slow down", retry_after=900.0)
+    worker = ReferenceSyncWorker(
+        world.db_path,
+        world.cipher,
+        world.cache,
+        3600.0,
+        ReferenceSyncState(),
+        provider_factory=lambda library_id, token: world.provider,
+        pause=world.pause,
+        monotonic=world.clock,
+    )
+    worker.tick(world.connection)
+    world.clock.t += 700.0
+    worker.tick(world.connection)
+    assert world.provider.listings == 1
+    assert world.pause.active()
+
+    served = world.service().get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.provider.calls == []
+
+
+def test_without_a_fetcher_a_reference_miss_fails_as_before(world: World) -> None:
+    photo = world.add_photo("asset-1")
+    service = PhotoService(
+        photo_repository=PhotoRepository(world.connection),
+        history_repository=RotationHistoryRepository(world.connection),
+        selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=world.cache,
+        display_failures=world.failures,
+    )
+
+    assert service.get_next_display_image("family", "kitchen") is None
+    assert world.failures.contains(photo.id)
+    assert world.provider.calls == []
+
+
+def test_original_file_requests_never_fetch(world: World) -> None:
+    world.add_photo("asset-1")
+
+    assert world.service().get_next_photo("family", "kitchen") is None
+    assert world.provider.calls == []
+
+
+def test_serving_logs_hold_no_token_asset_or_photo_id(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    ok = world.add_photo(first)
+    failing = world.add_photo(second)
+    world.provider.results[second] = ProviderUnavailable("down")
+    service = world.service()
+    caplog.set_level(logging.DEBUG)
+
+    service.get_next_display_image("family", "kitchen")
+    service.get_next_display_image("family", "kitchen")
+
+    lines = [r.getMessage() for r in caplog.records if "display fetch" in r.getMessage()]
+    assert len(lines) == 2
+    assert "outcome=ok" in lines[0] and "fetch_ms=" in lines[0] and "render_ms=" in lines[0]
+    assert "outcome=provider_unavailable" in lines[1]
+    for secret in (SECRET, first, second, ok.id, failing.id):
+        assert secret not in caplog.text
+
+
+def test_link_that_cannot_be_decrypted_fails_without_a_provider_call(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    broken = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+    fetcher = ReferenceFetcher(
+        LibraryRepository(world.connection),
+        LinkCipher(b"OTHERKEY" * 4),
+        world.pause,
+        provider_factory=lambda library_id, token: world.provider,
+    )
+    world.fetchers.append(fetcher)
+
+    served = world.service(fetcher).get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.failures.contains(broken.id)
+    assert [f.error for f in world.failures.snapshot()] == ["FetchFailed:link_key"]
+    assert world.provider.calls == []
