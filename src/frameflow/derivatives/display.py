@@ -96,6 +96,15 @@ class DisplayImageCache:
             return False
         return True
 
+    def library_usage(self, library_id: str) -> tuple[int, int]:
+        """Return (bytes, file count) of a library's cached JPEGs, for /status.
+
+        Reads only that library's folder; a missing folder is (0, 0). Never raises.
+        """
+
+        files, total, _ = self._scan(self._directory / library_id)
+        return total, len(files)
+
     def move_legacy_files(self) -> int:
         """Move pre-library display JPEGs into the default library's folder; return the count.
 

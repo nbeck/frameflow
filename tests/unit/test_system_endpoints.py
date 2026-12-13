@@ -430,6 +430,7 @@ def test_status_lists_libraries_without_links_tokens_or_asset_ids(tmp_path: Path
             "last_outcome",
             "skipped_videos",
             "skipped_live_video_parts",
+            "reference",
         }
         assert reference["provider"] == "ck"
         assert reference["photo_count"] == 1

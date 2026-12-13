@@ -113,7 +113,7 @@ def test_cipher_rejects_bad_key_length_version_and_inputs() -> None:
     with pytest.raises(ValueError, match="32 bytes"):
         LinkCipher(KEY[:31])
     with pytest.raises(ValueError, match="version"):
-        LinkCipher(KEY, version=2)
+        LinkCipher(KEY, version=0)
     with pytest.raises(ValueError, match="empty"):
         LinkCipher(KEY).encrypt("smiths", "")
     with pytest.raises(ValueError, match="library ID"):

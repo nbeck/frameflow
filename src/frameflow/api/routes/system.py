@@ -1,5 +1,6 @@
 """System endpoints."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -7,9 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from frameflow.api.dependencies import (
     get_display_failures,
+    get_display_image_cache,
     get_library_repository,
     get_photo_service,
     get_reference_sync_state,
+    get_request_budget,
     get_scan_scheduler,
     get_settings,
     get_sync_state,
@@ -19,16 +22,19 @@ from frameflow.api.schemas import (
     ConfigResponse,
     DisplayFailureSummary,
     LibrarySummary,
+    ReferenceUsage,
     SkippedFileSummary,
     StatusResponse,
     SyncResponse,
 )
 from frameflow.config import Settings
-from frameflow.derivatives import DisplayFailures
+from frameflow.derivatives import DisplayFailures, DisplayImageCache
 from frameflow.infrastructure.logging import get_logger
 from frameflow.providers.local import SUPPORTED_IMAGE_EXTENSIONS
 from frameflow.scanning import ScanScheduler, SyncAlreadyRunningError, SyncState
 from frameflow.services import PhotoService
+from frameflow.services.reference_fetch import ApplePause, get_apple_pause
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import DEFAULT_LIBRARY_ID, LibraryRepository
 from frameflow.workers.reference_sync import ReferenceSyncState
 
@@ -45,6 +51,9 @@ def status(
     display_failures: Annotated[DisplayFailures, Depends(get_display_failures)],
     libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
     reference_sync: Annotated[ReferenceSyncState, Depends(get_reference_sync_state)],
+    budget: Annotated[RequestBudget, Depends(get_request_budget)],
+    pause: Annotated[ApplePause, Depends(get_apple_pause)],
+    cache: Annotated[DisplayImageCache, Depends(get_display_image_cache)],
 ) -> StatusResponse:
     """Return API status and runtime health indicators."""
 
@@ -80,18 +89,24 @@ def status(
             for failure in display_failures.snapshot()
             if failure.photo_id in photo_ids
         ],
-        libraries=_library_summaries(libraries, reference_sync),
+        libraries=_library_summaries(libraries, reference_sync, budget, pause, cache),
     )
 
 
 def _library_summaries(
-    libraries: LibraryRepository, reference_sync: ReferenceSyncState
+    libraries: LibraryRepository,
+    reference_sync: ReferenceSyncState,
+    budget: RequestBudget,
+    pause: ApplePause,
+    cache: DisplayImageCache,
 ) -> list[LibrarySummary]:
-    """Every library, with the reference worker's last poll. Ids and counts only: no link,
-    token, provider state or provider asset ID (RM5c)."""
+    """Every library, with the reference worker's last poll and, for a reference library, its
+    budget, the Apple pause and cache size. Ids, counts and times only: no link, token,
+    provider state or provider asset ID (RM5c, RM7c)."""
 
     counts = libraries.available_photo_counts()
     reports = reference_sync.snapshot()
+    paused_until = pause.ends_at()
     summaries = []
     for library in libraries.list():
         report = reports.get(library.id)
@@ -108,9 +123,32 @@ def _library_summaries(
                 last_outcome=report.outcome if report else None,
                 skipped_videos=report.skipped_videos if report else 0,
                 skipped_live_video_parts=report.skipped_live_video_parts if report else 0,
+                reference=(
+                    None
+                    if library.provider == "local"
+                    else _reference_usage(library.id, budget, paused_until, cache)
+                ),
             )
         )
     return summaries
+
+
+def _reference_usage(
+    library_id: str, budget: RequestBudget, paused_until: datetime | None, cache: DisplayImageCache
+) -> ReferenceUsage:
+    usage = budget.usage(library_id)
+    cache_bytes, cache_files = cache.library_usage(library_id)
+    return ReferenceUsage(
+        budget_library_used=usage.library_used,
+        budget_library_limit=usage.library_limit,
+        budget_global_used=usage.global_used,
+        budget_global_limit=usage.global_limit,
+        apple_paused_until=(
+            paused_until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if paused_until else None
+        ),
+        cache_bytes=cache_bytes,
+        cache_files=cache_files,
+    )
 
 
 @router.post("/sync", response_model=SyncResponse)

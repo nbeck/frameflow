@@ -33,6 +33,20 @@ class DisplayFailureSummary(BaseModel):
     error: str
 
 
+class ReferenceUsage(BaseModel):
+    """A reference library's Apple request budget, the shared Apple pause and its cache (RM7c).
+
+    Counts, an end time and byte totals only: never a link, token, URL or asset ID."""
+
+    budget_library_used: int
+    budget_library_limit: int
+    budget_global_used: int
+    budget_global_limit: int
+    apple_paused_until: str | None  # UTC ISO 8601, or None when Apple is not paused
+    cache_bytes: int
+    cache_files: int
+
+
 class LibrarySummary(BaseModel):
     """One library in GET /status (RM5c). Never holds a link, token, provider state or
     provider asset ID."""
@@ -48,6 +62,8 @@ class LibrarySummary(BaseModel):
     last_outcome: str | None
     skipped_videos: int
     skipped_live_video_parts: int
+    # None for a local library.
+    reference: ReferenceUsage | None = None
 
 
 class StatusResponse(BaseModel):
