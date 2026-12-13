@@ -839,3 +839,313 @@ def test_undecryptable_link_does_not_degrade_a_replaced_link(world: World) -> No
 
     assert token is None
     assert world.library("a") == fresh  # the new link's status is untouched
+
+
+# --- Revoke confirmation, purge and sweep (RM7b) ----------------------------------------
+
+
+def seed_photos(world: World, slug: str, count: int = 2) -> list[str]:
+    """Insert `count` synthetic reference photos with one history row each; return IDs."""
+
+    ids = [f"ck-{slug}-{index:04d}" for index in range(count)]
+    for index, photo_id in enumerate(ids):
+        world.connection.execute(
+            "INSERT INTO photos (library_id, source_path, file_size, width, height,"
+            " image_format, modified_at, content_hash, available, provider_asset_id)"
+            " VALUES (?, NULL, 0, 0, 0, '', '', ?, 1, ?)",
+            (slug, photo_id, f"asset-{slug}-{index}"),
+        )
+        world.connection.execute(
+            "INSERT INTO photo_history (photo_id, client_name) VALUES (?, 'display-1')",
+            (photo_id,),
+        )
+    world.connection.commit()
+    return ids
+
+
+def seed_cache_dir(world: World, slug: str) -> Path:
+    directory = world.cache._directory / slug / "ab"
+    directory.mkdir(parents=True)
+    (directory / f"ck-{slug}.jpg").write_bytes(b"synthetic")
+    return directory.parent
+
+
+def counts(world: World, slug: str) -> tuple[int, int]:
+    photos = world.connection.execute(
+        "SELECT COUNT(*) FROM photos WHERE library_id = ?", (slug,)
+    ).fetchone()[0]
+    history = world.connection.execute(
+        "SELECT COUNT(*) FROM photo_history WHERE photo_id IN"
+        " (SELECT content_hash FROM photos WHERE library_id = ?)",
+        (slug,),
+    ).fetchone()[0]
+    return photos, history
+
+
+def poll_revoked_twice(world: World, worker: ReferenceSyncWorker, slug: str = "a") -> None:
+    world.factory.queues[slug] = [LinkRevoked("gone"), LinkRevoked("gone")]
+    world.run_until_polled(worker, 1)
+    assert world.library(slug).status == "degraded"  # first LinkRevoked: not purged yet
+    world.run_until_polled(worker, 2)
+
+
+def test_first_revoke_schedules_a_confirming_poll_without_purging(world: World) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    world.factory.queues["a"] = [LinkRevoked("gone")]
+    worker = world.worker(refresh_seconds=100_000.0)
+
+    world.run_until_polled(worker, 1)
+    scheduled = schedules(worker)["a"].next_due - world.clock.t
+
+    assert scheduled == module.REVOKE_CONFIRM_SECONDS == 900.0
+    assert counts(world, "a") == (2, 2)
+    assert (world.library("a").status, world.library("a").status_detail) == (
+        "degraded",
+        "link_revoked",
+    )
+
+
+def test_second_consecutive_revoke_purges_and_keeps_the_library(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.add("a")
+    seed_photos(world, "a", 3)
+    cache_dir = seed_cache_dir(world, "a")
+    stored = world.library("a").link_token_enc
+    worker = world.worker(refresh_seconds=100_000.0)
+    caplog.set_level(logging.INFO)
+
+    poll_revoked_twice(world, worker)
+
+    library = world.library("a")
+    assert (library.status, library.status_detail) == ("revoked", "link_revoked")
+    assert library.link_token_enc == stored  # the encrypted link is kept
+    assert counts(world, "a") == (0, 0)
+    assert not cache_dir.exists()
+    assert "a" not in schedules(worker)
+    warning = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "reference library revoked and purged library=a photos=3" in warning
+
+
+def test_purge_leaves_another_reference_library_and_default_untouched(world: World) -> None:
+    world.add("a")
+    world.add("b")
+    seed_photos(world, "a")
+    seed_photos(world, "b")
+    world.connection.execute(
+        "INSERT INTO photos (library_id, source_path, file_size, width, height,"
+        " image_format, modified_at, content_hash, available) VALUES"
+        " ('default', '/synthetic/one.jpg', 0, 0, 0, '', '', 'hash-default', 1)"
+    )
+    world.connection.commit()
+    default_cache = world.cache._directory / "default" / "ab"
+    default_cache.mkdir(parents=True)
+    (default_cache / "x.jpg").write_bytes(b"synthetic")
+    b_dir = seed_cache_dir(world, "b")
+    a_dir = seed_cache_dir(world, "a")
+    worker = world.worker(refresh_seconds=100_000.0)
+    world.factory.queues["a"] = [LinkRevoked("gone"), LinkRevoked("gone")]
+
+    for _ in range(50):
+        if world.library("a").status == "revoked":
+            break
+        world.clock.advance(worker.tick(world.connection))
+
+    assert counts(world, "a") == (0, 0)
+    assert not a_dir.exists()
+    assert counts(world, "b") == (2, 2) and b_dir.exists()
+    assert counts(world, "default") == (1, 0) and default_cache.exists()
+    assert world.library("b").status != "revoked"
+
+
+def test_purge_log_has_the_library_id_but_no_token_link_or_asset_id(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    stored = world.library("a").link_token_enc
+    worker = world.worker(refresh_seconds=100_000.0)
+    caplog.set_level(logging.DEBUG)
+
+    poll_revoked_twice(world, worker)
+
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "library=a" in text
+    for forbidden in (SECRET, stored or "", "asset-a-0", "https://"):
+        assert forbidden not in text
+
+
+def test_link_off_to_purge_stays_under_two_hours(world: World) -> None:
+    # The default interval with jitter, and the 900 s minimum; every seed.
+    for interval in (3600.0, 900.0):
+        for seed in range(25):
+            elapsed = _link_off_to_purge(world, interval, seed)
+            assert elapsed < 2 * 3600.0, (interval, seed, elapsed)
+            # first poll <= interval x 1.2 after the link goes off, then the 15 min poll
+            assert elapsed <= 1.2 * interval + module.REVOKE_CONFIRM_SECONDS + 60.0 + 600.0
+
+
+def _link_off_to_purge(world: World, interval: float, seed: int) -> float:
+    slug = f"l{int(interval)}s{seed}"
+    world.add(slug)
+    world.factory.queues[slug] = [LinkRevoked("gone"), LinkRevoked("gone")]
+    worker = ReferenceSyncWorker(
+        world.db_path,
+        world.cipher,
+        world.cache,
+        interval,
+        world.state,
+        provider_factory=world.factory,
+        rng=random.Random(seed),  # noqa: S311 - test seed
+        monotonic=world.clock.monotonic,
+        wall=world.clock.wall,
+        refresh_seconds=100_000.0,
+    )
+    started = world.clock.t  # the link went off now
+    for _ in range(200):
+        delay = worker.tick(world.connection)
+        if world.library(slug).status == "revoked":
+            elapsed = world.clock.t - started
+            LibraryRepository(world.connection).remove_with_data(slug)  # room under the cap
+            return elapsed
+        world.clock.advance(delay)
+    raise AssertionError("never purged")
+
+
+def test_a_good_poll_between_two_revokes_resets_the_count(world: World) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    world.factory.queues["a"] = [LinkRevoked("gone"), listing(asset("x")), LinkRevoked("gone")]
+    worker = world.worker(refresh_seconds=100_000.0)
+
+    world.run_until_polled(worker, 3)
+
+    assert world.library("a").status == "degraded"  # third poll is a first revoke again
+    assert counts(world, "a")[0] >= 1
+    assert schedules(worker)["a"].next_due - world.clock.t == module.REVOKE_CONFIRM_SECONDS
+
+
+def test_set_link_between_two_revokes_resets_the_count(world: World) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    world.factory.queues["a"] = [LinkRevoked("gone"), LinkRevoked("gone")]
+    worker = world.worker(refresh_seconds=100_000.0)
+    world.run_until_polled(worker, 1)
+
+    LibraryRepository(world.connection).set_link("a", world.cipher.encrypt("a", OTHER_SECRET))
+    world.run_until_polled(worker, 2)
+
+    assert world.library("a").status == "degraded"  # a first revoke on the new link
+    assert counts(world, "a") == (2, 2)
+
+
+def test_a_stale_poll_cannot_purge_a_link_set_mid_poll(world: World) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    stale = world.library("a").link_token_enc
+    LibraryRepository(world.connection).set_link("a", world.cipher.encrypt("a", OTHER_SECRET))
+
+    result = LibraryRepository(world.connection).purge_revoked("a", stale)
+
+    assert result is None
+    assert counts(world, "a") == (2, 2)
+    assert world.library("a").status == "ok"
+
+
+def test_a_revoked_library_stays_unpolled_until_set_link(world: World) -> None:
+    world.add("a")
+    worker = world.worker(refresh_seconds=60.0)
+    poll_revoked_twice(world, worker)
+    calls = len(world.factory.calls)
+
+    for _ in range(10):
+        world.clock.advance(worker.tick(world.connection) + 3600.0)
+    assert len(world.factory.calls) == calls
+
+    LibraryRepository(world.connection).set_link("a", world.cipher.encrypt("a", SECRET))
+    assert world.library("a").status == "ok"
+    world.run_until_polled(worker, calls + 1)  # polled again without a restart
+
+
+def test_sweep_removes_a_folder_left_by_a_crash_after_the_commit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    cache_dir = seed_cache_dir(world, "a")
+    worker = world.worker(refresh_seconds=100_000.0)
+    # The crash: the purge commits, then the folder removal never happens.
+    monkeypatch.setattr(DisplayImageCache, "remove_library", lambda self, library_id: False)
+    poll_revoked_twice(world, worker)
+    monkeypatch.undo()
+    assert world.library("a").status == "revoked"
+    assert cache_dir.exists()
+
+    worker.tick(world.connection)  # the next tick sweeps
+
+    assert not cache_dir.exists()
+
+
+def test_sweep_is_idempotent_and_skips_default_and_live_libraries(world: World) -> None:
+    world.add("a")
+    world.add("b")
+    LibraryRepository(world.connection).set_status("a", "revoked", "link_revoked")
+    a_dir = seed_cache_dir(world, "a")
+    b_dir = seed_cache_dir(world, "b")
+    default_dir = seed_cache_dir(world, "default")
+    repository = LibraryRepository(world.connection)
+
+    assert module.sweep_revoked_caches(repository, world.cache) == 1
+    assert module.sweep_revoked_caches(repository, world.cache) == 0
+
+    assert not a_dir.exists()
+    assert b_dir.exists() and default_dir.exists()
+
+
+def test_fetch_path_link_revoked_never_counts(world: World) -> None:
+    # Only sync polls reach the revoke state machine: a LinkRevoked seen by a display fetch
+    # leaves the schedule's revoke count and the library untouched.
+    world.add("a")
+    seed_photos(world, "a")
+    worker = world.worker(refresh_seconds=100_000.0)
+    world.factory.queues["a"] = [LinkRevoked("gone"), listing(asset("x"))]
+    world.run_until_polled(worker, 1)  # one sync revoke: pending confirmation
+    pending = schedules(worker)["a"].revoke_link
+
+    LibraryRepository(world.connection).set_status("a", "degraded", "link_revoked")  # fetch path
+    world.run_until_polled(worker, 2)
+
+    assert pending is not None
+    assert world.library("a").status != "revoked"
+    assert counts(world, "a")[0] >= 1
+
+
+def test_purge_is_idempotent(world: World) -> None:
+    world.add("a")
+    seed_photos(world, "a")
+    repository = LibraryRepository(world.connection)
+    link = world.library("a").link_token_enc
+
+    first = repository.purge_revoked("a", link)
+    second = repository.purge_revoked("a", link)
+
+    assert first is not None and (first.photos, first.history) == (2, 2)
+    assert second is not None and (second.photos, second.history) == (0, 0)
+    with pytest.raises(ValueError, match="default"):
+        repository.purge_revoked("default", None)
+
+
+@pytest.mark.parametrize("cap", [0])
+def test_decision_with_the_kill_switch_never_starts_the_worker(cap: int) -> None:
+    settings = Settings(
+        photo_library="/fake/photos",
+        reference_sync_enabled=True,
+        link_key=SecretStr(KEY_B64),
+        max_reference_libraries=cap,
+    )
+
+    start, reason = reference_worker_decision(settings, 3)
+
+    assert not start
+    assert "FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0" in reason

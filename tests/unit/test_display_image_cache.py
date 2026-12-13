@@ -591,3 +591,51 @@ def test_evict_logs_library_and_counts_but_no_file_name(
     lines = [record.getMessage() for record in caplog.records]
     assert any("display cache evict library=family removed=1" in line for line in lines)
     assert not any("a1a1" in line or "synthetic" in line for line in lines)
+
+
+# --- remove_library (RM7b) --------------------------------------------------------------
+
+
+def _library_folder(cache: DisplayImageCache, library_id: str) -> Path:
+    shard = cache._directory / library_id / "ab"
+    shard.mkdir(parents=True)
+    (shard / "x.jpg").write_bytes(b"synthetic")
+    return cache._directory / library_id
+
+
+def test_remove_library_deletes_the_whole_folder_and_is_idempotent(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, 1920)
+    folder = _library_folder(cache, "family")
+    other = _library_folder(cache, "other")
+
+    assert cache.remove_library("family") is True
+    assert cache.remove_library("family") is False  # already gone
+
+    assert not folder.exists()
+    assert other.exists()
+
+
+def test_remove_library_never_touches_the_default_library(tmp_path: Path) -> None:
+    cache = DisplayImageCache(tmp_path, 1920)
+    folder = _library_folder(cache, "default")
+
+    assert cache.remove_library("default") is False
+
+    assert folder.exists()
+
+
+def test_remove_library_logs_and_survives_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = DisplayImageCache(tmp_path, 1920)
+    folder = _library_folder(cache, "family")
+
+    def broken(path: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("frameflow.derivatives.display.shutil.rmtree", broken)
+
+    assert cache.remove_library("family") is False
+
+    assert folder.exists()  # the next sweep retries
+    assert "library=family" in caplog.text and "PermissionError" in caplog.text

@@ -1,5 +1,6 @@
 """Package marker. SPDX-License-Identifier: Apache-2.0"""
 
+import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,12 +22,13 @@ from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
 from frameflow.services.reference_fetch import get_apple_pause
-from frameflow.storage import ApplePauseStore
+from frameflow.storage import ApplePauseStore, LibraryRepository
 from frameflow.workers import (
     ReferenceSyncWorker,
     SyncLoop,
     get_reference_sync_state,
     reference_worker_decision,
+    sweep_revoked_caches,
 )
 from frameflow.workers.sync import get_shared_scheduler
 
@@ -61,6 +63,24 @@ def start_reference_worker(settings: Settings, references: int) -> ReferenceSync
         settings.reference_sync_interval_seconds,
     )
     return worker
+
+
+def _prepare_reference_caches(settings: Settings, connection: sqlite3.Connection) -> None:
+    """RM7b: with FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0 remove every reference cache folder
+    (rows, links, photos and history stay, so raising the cap resumes polling); otherwise
+    sweep the folders of revoked libraries. The default (local) library is never touched."""
+
+    repository = LibraryRepository(connection)
+    cache = get_display_image_cache()
+    if settings.max_reference_libraries != 0:
+        sweep_revoked_caches(repository, cache)
+        return
+    removed = sum(cache.remove_library(item.id) for item in repository.reference_libraries())
+    _logger.info(
+        "reference mode is off (FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0): "
+        "removed %d reference cache folder(s); libraries, links, photos and history kept",
+        removed,
+    )
 
 
 @asynccontextmanager
@@ -104,6 +124,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     moved = get_display_image_cache().move_legacy_files()
     if moved:
         _logger.info("Display cache moved to per-library folders: moved=%d", moved)
+    _prepare_reference_caches(settings, connection)
     sync_loop: SyncLoop | None = None
     if settings.sync_enabled:
         scheduler = get_shared_scheduler(settings, get_database_connection())

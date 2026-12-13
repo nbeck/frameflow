@@ -96,13 +96,14 @@ def get_request_budget() -> RequestBudget:
 def get_reference_fetcher() -> ReferenceFetcher | None:
     """Return the shared request-path rendition fetcher (ADR-0014, RM6a).
 
-    None unless FRAMEFLOW_REFERENCE_SYNC_ENABLED is true and FRAMEFLOW_LINK_KEY is set: then
+    None unless FRAMEFLOW_REFERENCE_SYNC_ENABLED is true, FRAMEFLOW_LINK_KEY is set and
+    FRAMEFLOW_MAX_REFERENCE_LIBRARIES is above 0 (RM7b kill switch): then
     no display request calls Apple, and a reference photo with no cached JPEG is skipped.
     """
 
     settings = get_settings()
     key = link_key(settings)
-    if not settings.reference_sync_enabled or key is None:
+    if settings.max_reference_libraries == 0 or not settings.reference_sync_enabled or key is None:
         return None
     return ReferenceFetcher(
         LibraryRepository(get_database_connection()),

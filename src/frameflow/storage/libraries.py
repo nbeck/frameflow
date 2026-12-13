@@ -323,6 +323,58 @@ class LibraryRepository:
         self._connection.commit()
         return RemovalCounts(photos=photos, history=history, displays=displays)
 
+    def purge_revoked(self, library_id: str, link_token_enc: str | None) -> RemovalCounts | None:
+        """Delete a revoked reference library's photos and their history, keep the library.
+
+        One transaction. The library row, its encrypted link and its displays stay; status
+        becomes "revoked" (detail "link_revoked") and provider_state is cleared. Returns the
+        counts, or None (nothing written) if there is no such reference library or `library
+        set-link` replaced the link since link_token_enc was read, so a stale poll cannot
+        purge a library whose link was just fixed. Cache files are not touched here; the
+        caller removes them after the commit (ADR-0014).
+        """
+
+        if library_id == DEFAULT_LIBRARY_ID:
+            raise ValueError("The default library cannot be purged")
+
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            matched = self._connection.execute(
+                "SELECT 1 FROM libraries WHERE id = ? AND provider != 'local'"
+                " AND link_token_enc IS ?",
+                (library_id, link_token_enc),
+            ).fetchone()
+            if matched is None:
+                self._connection.rollback()
+                return None
+            history = self._connection.execute(
+                """
+                DELETE FROM photo_history
+                WHERE photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+                """,
+                (library_id,),
+            ).rowcount
+            photos = self._connection.execute(
+                "DELETE FROM photos WHERE library_id = ?", (library_id,)
+            ).rowcount
+            self._connection.execute(
+                """
+                UPDATE libraries
+                SET status = 'revoked',
+                    status_detail = 'link_revoked',
+                    throttled_until = NULL,
+                    provider_state = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (library_id,),
+            )
+        except BaseException:
+            self._connection.rollback()
+            raise
+        self._connection.commit()
+        return RemovalCounts(photos=photos, history=history, displays=0)
+
 
 def _format(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
