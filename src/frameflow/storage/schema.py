@@ -1,6 +1,6 @@
 """SQLite schema definitions for FrameFlow."""
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # source_path is NULL for a detached photo: one whose path now holds different content but
 # that keeps its ID and display history until its content reappears (ADR-0012).
@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS apple_pause (
 );
 """
 
+# Selection reads each photo's latest display for one client (v9, #163). The index covers that
+# query, so it is answered from the index alone; client_name leads, so it also serves every
+# lookup the v8 idx_photo_history_client_name did, and that index is dropped.
+HISTORY_LOOKUP_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_photo_history_client_photo_time
+ON photo_history(client_name, photo_id, displayed_at)
+"""
+
 DEFAULT_LIBRARY_ID = "default"
 
 # Inserts the local library once; a no-op when the row already exists.
@@ -116,11 +124,10 @@ CREATE TABLE IF NOT EXISTS photo_history (
 CREATE INDEX IF NOT EXISTS idx_photo_history_photo_id
 ON photo_history(photo_id);
 
-CREATE INDEX IF NOT EXISTS idx_photo_history_client_name
-ON photo_history(client_name);
-
 CREATE INDEX IF NOT EXISTS idx_photo_history_displayed_at
 ON photo_history(displayed_at);
+
+{history_lookup_index};
 
 {libraries_tables}
 
@@ -129,6 +136,7 @@ ON photo_history(displayed_at);
     photos_table=f"CREATE TABLE IF NOT EXISTS photos ({PHOTOS_TABLE_COLUMNS});",
     photos_indexes=PHOTOS_INDEXES_SQL,
     photos_provider_asset_index=PHOTOS_PROVIDER_ASSET_INDEX_SQL.strip(),
+    history_lookup_index=HISTORY_LOOKUP_INDEX_SQL.strip(),
     libraries_tables=LIBRARIES_TABLES_SQL,
     default_library=DEFAULT_LIBRARY_SQL.strip(),
 )

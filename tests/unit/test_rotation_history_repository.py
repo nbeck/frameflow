@@ -1,10 +1,14 @@
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from frameflow.domain import DisplayEvent, LocalSource, Photo
 from frameflow.history import RotationHistoryRepository
 from frameflow.storage import PhotoRepository, initialize_database
+
+pytestmark = pytest.mark.unit
 
 
 def _create_photo(
@@ -116,5 +120,62 @@ def test_rotation_history_repository_respects_limit(tmp_path: Path) -> None:
 
         assert len(events) == 1
         assert events[0].photo_id == "hash-2"
+    finally:
+        database.close()
+
+
+def test_last_displayed_for_client_returns_each_photos_latest_display(
+    tmp_path: Path,
+) -> None:
+    # More rows than the old 100-row window: 3 photos shown 60 times each.
+    database = initialize_database(tmp_path / "frameflow.db")
+
+    try:
+        for n in (1, 2, 3):
+            _create_photo(database, n, f"/photos/photo-{n}.jpg")
+        repository = RotationHistoryRepository(database)
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        for lap in range(60):
+            for n in (1, 2, 3):
+                repository.record(
+                    "default",
+                    DisplayEvent(
+                        photo_id=f"hash-{n}",
+                        client_id="kitchen-dakboard",
+                        displayed_at=start + timedelta(minutes=lap * 3 + n),
+                    ),
+                )
+        # Another client's later display of photo 1 does not count for this client.
+        repository.record(
+            "default",
+            DisplayEvent(
+                photo_id="hash-1",
+                client_id="office-dakboard",
+                displayed_at=start + timedelta(days=1),
+            ),
+        )
+
+        events = repository.last_displayed_for_client("default", "kitchen-dakboard")
+
+        assert repository.count() == 181
+        assert events == [
+            DisplayEvent("hash-3", "kitchen-dakboard", start + timedelta(minutes=180)),
+            DisplayEvent("hash-2", "kitchen-dakboard", start + timedelta(minutes=179)),
+            DisplayEvent("hash-1", "kitchen-dakboard", start + timedelta(minutes=178)),
+        ]
+    finally:
+        database.close()
+
+
+def test_last_displayed_for_client_is_empty_for_a_client_with_no_history(
+    tmp_path: Path,
+) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+
+    try:
+        _create_photo(database, 1, "/photos/photo-1.jpg")
+        repository = RotationHistoryRepository(database)
+
+        assert repository.last_displayed_for_client("default", "kitchen-dakboard") == []
     finally:
         database.close()

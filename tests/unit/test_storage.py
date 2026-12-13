@@ -19,7 +19,7 @@ def test_initialize_database_creates_schema(tmp_path: Path) -> None:
 
     try:
         assert database_path.exists()
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
 
         foreign_keys_enabled = connection.execute("PRAGMA foreign_keys").fetchone()
         assert foreign_keys_enabled == (1,)
@@ -34,7 +34,8 @@ def test_initialize_database_creates_schema(tmp_path: Path) -> None:
         assert "idx_photos_library_id" in indexes
         assert "idx_photos_content_hash" in indexes
         assert "idx_photo_history_photo_id" in indexes
-        assert "idx_photo_history_client_name" in indexes
+        assert "idx_photo_history_client_photo_time" in indexes
+        assert "idx_photo_history_client_name" not in indexes
         assert "idx_photo_history_displayed_at" in indexes
         assert "idx_photos_library_provider_asset" in indexes
         assert "idx_displays_library_id" in indexes
@@ -72,6 +73,14 @@ CREATE TABLE IF NOT EXISTS photos (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS photo_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id TEXT NOT NULL,
+    displayed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    client_name TEXT NOT NULL,
+    FOREIGN KEY(photo_id) REFERENCES photos(content_hash) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_photo_history_client_name ON photo_history(client_name);
 """
 
 
@@ -89,7 +98,7 @@ def test_migrate_adds_available_column_to_v4_database(tmp_path: Path) -> None:
 
     columns_after = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
     assert "available" in columns_after
-    assert get_schema_version(connection) == 8
+    assert get_schema_version(connection) == 9
     connection.close()
 
 
@@ -99,7 +108,7 @@ def test_migrate_skips_fresh_database(tmp_path: Path) -> None:
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
         assert "available" in columns
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
     finally:
         connection.close()
 
@@ -145,7 +154,7 @@ def test_get_database_connection_initializes_schema_on_fresh_db(
     get_database_connection.cache_clear()
     try:
         conn = get_database_connection()
-        assert get_schema_version(conn) == 8
+        assert get_schema_version(conn) == 9
         result = conn.execute("SELECT COUNT(*) FROM photos").fetchone()
         assert result == (0,)
     finally:

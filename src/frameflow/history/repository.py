@@ -82,6 +82,35 @@ class RotationHistoryRepository:
             for row in rows
         ]
 
+    def last_displayed_for_client(self, library_id: str, client_id: str) -> list[DisplayEvent]:
+        """Return one event per photo in a library: the client's latest display of it.
+
+        Reads the client's whole history for the library, so every photo it has shown
+        counts as shown however long ago (#163). Ordered newest first. Served by the
+        (client_name, photo_id, displayed_at) index without reading the table.
+        """
+
+        rows = self._connection.execute(
+            """
+            SELECT photo_id, client_name, MAX(displayed_at) AS last_displayed_at
+            FROM photo_history
+            WHERE client_name = ?
+            AND photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+            GROUP BY photo_id
+            ORDER BY last_displayed_at DESC, photo_id
+            """,
+            (client_id, library_id),
+        ).fetchall()
+
+        return [
+            DisplayEvent(
+                photo_id=str(row[0]),
+                client_id=str(row[1]),
+                displayed_at=datetime.fromisoformat(str(row[2])),
+            )
+            for row in rows
+        ]
+
     def count(self) -> int:
         """Return the number of stored display events."""
 

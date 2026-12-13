@@ -612,6 +612,31 @@ def test_prefetch_caches_the_next_pick_without_writing_history(world: World) -> 
     assert world.failures.snapshot() == []
 
 
+def test_prefetch_predicts_the_serve_past_100_history_rows(world: World) -> None:
+    # #163: with more than 100 history rows, the prediction and the serve must both see the
+    # whole history. 101 photos already shown, one cached photo and one uncached photo never
+    # shown: the display serves the cached one, then prefetches the uncached one.
+    assets = _ordered(world, *(f"asset-{n:03d}" for n in range(103)))
+    shown = [world.add_photo(asset) for asset in assets[:101]]
+    for photo in shown:
+        world.shown("kitchen", photo)
+    cached = world.add_photo(assets[101], cached=True)
+    upcoming = world.add_photo(assets[102])
+    service = world.service(prefetcher=SpyPrefetcher())
+
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.provider.calls == [assets[102]]
+    assert world.cache.cached(upcoming) is not None
+
+    following = service.get_next_display_image("family", "kitchen")
+
+    assert following is not None and following.photo.id == upcoming.id
+    # Served from the cache; the one new call prefetches the least recently shown photo.
+    assert world.provider.calls == [assets[102], assets[0]]
+
+
 def test_prefetch_makes_no_call_while_apple_is_paused(world: World) -> None:
     shown, upcoming = _served_then_next(world)
     world.pause.pause_for(600.0)

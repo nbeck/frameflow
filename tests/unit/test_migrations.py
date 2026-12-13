@@ -1,8 +1,9 @@
-"""Schema migrations: the v4 -> v8 chain, the v6 photos rebuild, the v7 libraries step, the
-v8 change-detection columns, and the backup."""
+"""Schema migrations: the v4 -> v9 chain, the v6 photos rebuild, the v7 libraries step, the
+v8 change-detection columns, the v9 history lookup index, and the backup."""
 
 import sqlite3
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -57,6 +58,9 @@ _V7_TABLES = {"libraries", "displays", "apple_pause"}
 
 _V8_COLUMNS = {"rendition_checksum", "change_tag"}
 
+_V9_INDEX = "idx_photo_history_client_photo_time"
+_V8_HISTORY_INDEX = "idx_photo_history_client_name"
+
 
 def _create_v7(path: Path) -> None:
     """Create a v7 database: a v6 file (see _create) migrated with only the steps up to v7."""
@@ -71,6 +75,25 @@ def _create_v7(path: Path) -> None:
         assert get_schema_version(connection) == 7
     finally:
         connection.close()
+
+
+def _create_v8(path: Path) -> None:
+    """Create a v8 database: a v6 file (see _create) migrated with only the steps up to v8."""
+
+    _create(path, _V6_SCHEMA, 6)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.delitem(migrations._STEPS, 8)
+            migrate(connection)
+        assert get_schema_version(connection) == 8
+    finally:
+        connection.close()
+
+
+def _history_indexes(connection: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in connection.execute("PRAGMA index_list(photo_history)")}
 
 
 def _photo_columns(connection: sqlite3.Connection) -> set[str]:
@@ -181,7 +204,7 @@ def test_migration_keeps_every_photo_id_and_history_row(
     connection = initialize_database(path)
     try:
         after = _snapshot(connection)
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
         assert [(row[0], row[2], row[3]) for row in after["photos"]] == photos_before
         assert len(after["photos"]) == 3
         assert all(row[9] == (0 if row[2] is None else 1) for row in after["photos"])
@@ -256,7 +279,7 @@ def test_fresh_database_matches_migrated_database(
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 8
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 9
     finally:
         migrated.close()
         fresh.close()
@@ -284,7 +307,7 @@ def test_each_step_stamps_its_own_version(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.undo()
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
     finally:
         connection.close()
 
@@ -337,7 +360,7 @@ def test_existing_backup_is_never_overwritten(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
     finally:
         connection.close()
 
@@ -361,7 +384,7 @@ def test_in_memory_database_migrates_without_backup() -> None:
 
     migrate(connection)
 
-    assert get_schema_version(connection) == 8
+    assert get_schema_version(connection) == 9
     connection.close()
 
 
@@ -388,7 +411,7 @@ def test_startup_migrates_v6_file_to_latest(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
         assert _snapshot(connection) == snapshot_before
         assert len(snapshot_before["history"]) == 6
         assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
@@ -464,7 +487,7 @@ def test_v7_step_rolls_back_on_failure(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.undo()
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
         assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
     finally:
         connection.close()
@@ -483,7 +506,7 @@ def test_v8_step_adds_change_detection_columns(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 8
+        assert get_schema_version(connection) == 9
         assert _photo_columns(connection) >= _V8_COLUMNS
         assert (
             connection.execute(
@@ -512,7 +535,7 @@ def test_fresh_database_matches_database_migrated_from_v7(tmp_path: Path) -> Non
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 8
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 9
     finally:
         migrated.close()
         fresh.close()
@@ -546,5 +569,120 @@ def test_v8_step_rolls_back_on_failure(tmp_path: Path) -> None:
             migrate(connection)
         assert get_schema_version(connection) == 7
         assert "rendition_checksum" not in _photo_columns(connection)
+    finally:
+        connection.close()
+
+
+def test_v9_step_swaps_the_history_index_and_keeps_history(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v8(path)
+    before = sqlite3.connect(path)
+    history_before = before.execute("SELECT * FROM photo_history ORDER BY id").fetchall()
+    assert _V8_HISTORY_INDEX in _history_indexes(before)
+    assert _V9_INDEX not in _history_indexes(before)
+    before.close()
+
+    connection = initialize_database(path)
+    try:
+        assert get_schema_version(connection) == 9
+        indexes = _history_indexes(connection)
+        assert _V9_INDEX in indexes
+        assert _V8_HISTORY_INDEX not in indexes
+        assert [row[2] for row in connection.execute(f"PRAGMA index_info({_V9_INDEX})")] == [
+            "client_name",
+            "photo_id",
+            "displayed_at",
+        ]
+        assert (
+            connection.execute("SELECT * FROM photo_history ORDER BY id").fetchall()
+            == history_before
+        )
+    finally:
+        connection.close()
+
+
+def test_selection_query_is_answered_from_the_v9_index(tmp_path: Path) -> None:
+    connection = initialize_database(tmp_path / "frameflow.db")
+    try:
+        plan = " ".join(
+            str(row[3])
+            for row in connection.execute(
+                "EXPLAIN QUERY PLAN"
+                " SELECT photo_id, client_name, MAX(displayed_at) FROM photo_history"
+                " WHERE client_name = ?"
+                " AND photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)"
+                " GROUP BY photo_id",
+                ("kitchen", "default"),
+            )
+        )
+        assert f"USING COVERING INDEX {_V9_INDEX}" in plan
+    finally:
+        connection.close()
+
+
+def test_fresh_database_matches_database_migrated_from_v8(tmp_path: Path) -> None:
+    migrated_path = tmp_path / "migrated.db"
+    _create_v8(migrated_path)
+    migrated = initialize_database(migrated_path)
+    fresh = initialize_database(tmp_path / "fresh.db")
+    try:
+        assert _shape(migrated) == _shape(fresh)
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 9
+    finally:
+        migrated.close()
+        fresh.close()
+
+
+def test_v8_backup_is_written_before_v9_step(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v8(path)
+
+    initialize_database(path).close()
+
+    backup = sqlite3.connect(tmp_path / "frameflow.db.v8.bak")
+    try:
+        assert get_schema_version(backup) == 8
+        assert _V8_HISTORY_INDEX in _history_indexes(backup)
+        assert _V9_INDEX not in _history_indexes(backup)
+        assert backup.execute("SELECT COUNT(*) FROM photo_history").fetchone() == (6,)
+    finally:
+        backup.close()
+
+
+class _FailingDrop:
+    """A connection whose DROP INDEX fails, so a step fails after its CREATE INDEX ran."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+        if sql.startswith("DROP INDEX"):
+            raise sqlite3.OperationalError("drop failed")
+        return self._connection.execute(sql, parameters)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._connection, name)
+
+
+def test_v9_step_rolls_back_on_failure(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v8(path)
+
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="drop failed"):
+            migrate(cast(sqlite3.Connection, _FailingDrop(connection)))
+        assert get_schema_version(connection) == 8
+        assert _V8_HISTORY_INDEX in _history_indexes(connection)
+        assert _V9_INDEX not in _history_indexes(connection)
+    finally:
+        connection.close()
+
+    connection = initialize_database(path)
+    try:
+        assert get_schema_version(connection) == 9
+        assert _history_indexes(connection) >= {_V9_INDEX}
+        assert _V8_HISTORY_INDEX not in _history_indexes(connection)
     finally:
         connection.close()
