@@ -154,7 +154,7 @@ class PhotoService:
         """Select and serve a photo, or return the reference miss to fetch. Lock held."""
 
         photos = self._photo_repository.list_all(library_id)
-        history = self._history_repository.recent_for_client(library_id, client_id)
+        history = self._history_repository.last_displayed_for_client(library_id, client_id)
         fetcher = self._reference_fetcher if skip_failed else None
         if fetcher is not None and fetcher.pause.active():
             cached_only = True
@@ -325,7 +325,7 @@ class PhotoService:
         """
 
         photos = self._photo_repository.list_all(library_id)
-        history = self._history_repository.recent_for_client(library_id, client_id)
+        history = self._history_repository.last_displayed_for_client(library_id, client_id)
         candidates = [
             photo
             for photo in photos

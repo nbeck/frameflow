@@ -10,6 +10,7 @@ from frameflow.infrastructure.logging import get_logger
 
 from .schema import (
     DEFAULT_LIBRARY_SQL,
+    HISTORY_LOOKUP_INDEX_SQL,
     LIBRARIES_TABLES_SQL,
     PHOTOS_INDEXES_SQL,
     PHOTOS_PROVIDER_ASSET_INDEX_SQL,
@@ -187,6 +188,24 @@ def _add_change_detection_columns(connection: sqlite3.Connection) -> None:
         raise
 
 
+def _add_history_lookup_index(connection: sqlite3.Connection) -> None:
+    """v8 -> v9: index history by (client_name, photo_id, displayed_at) for selection (#163).
+
+    The new index replaces idx_photo_history_client_name, whose single column it leads with.
+    Like the v7 and v8 steps, the step leaves its transaction open so migrate() stamps v9 in
+    the same commit.
+    """
+
+    connection.commit()
+    connection.execute("BEGIN")
+    try:
+        connection.execute(HISTORY_LOOKUP_INDEX_SQL)
+        connection.execute("DROP INDEX IF EXISTS idx_photo_history_client_name")
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def _execute_statements(connection: sqlite3.Connection, script: str) -> None:
     """Run each statement of a script without executescript, which would commit first."""
 
@@ -210,6 +229,7 @@ _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     5: _make_source_path_nullable,
     6: _add_libraries,
     7: _add_change_detection_columns,
+    8: _add_history_lookup_index,
 }
 
 

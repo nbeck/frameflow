@@ -188,6 +188,55 @@ def test_get_next_photo_rotates_through_all_photos(tmp_path: Path) -> None:
         database.close()
 
 
+def test_get_next_photo_cycles_a_library_larger_than_the_history_window(
+    tmp_path: Path,
+) -> None:
+    # Regression (#163): selection read only the newest 100 history rows, so a display
+    # cycled its 101 lowest IDs and never reached the rest of a larger library.
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        photo_repository = PhotoRepository(database)
+        service = PhotoService(
+            photo_repository=photo_repository,
+            history_repository=RotationHistoryRepository(database),
+            selection_service=PhotoSelectionService(RotationEngine()),
+        )
+        library_size = 105
+        for i in range(1, library_size + 1):
+            photo_path = tmp_path / f"photo-{i:03d}.jpg"
+            photo_path.write_bytes(b"fake")
+            photo_repository.upsert(
+                Photo(
+                    id=f"hash-{i:03d}",
+                    library_id="default",
+                    source=LocalSource(photo_path),
+                    content_hash=f"hash-{i:03d}",
+                    file_size=4,
+                    width=100,
+                    height=100,
+                    image_format="JPEG",
+                    modified_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
+
+        served: list[str] = []
+        for _ in range(library_size):
+            photo = service.get_next_photo("default", "kitchen")
+            assert photo is not None
+            served.append(photo.id)
+
+        repeats = [(n, i) for n, i in enumerate(served, 1) if i in served[: n - 1]]
+        assert len(set(served)) == library_size, (
+            f"{len(set(served))} distinct photos in {library_size} serves;"
+            f" first repeat: serve {repeats[0][0]} returned {repeats[0][1]}"
+        )
+        # The lap is complete, so the next lap starts with the first photo served.
+        lap_two = service.get_next_photo("default", "kitchen")
+        assert lap_two is not None and lap_two.id == served[0]
+    finally:
+        database.close()
+
+
 def test_get_next_photo_is_safe_under_concurrent_requests(tmp_path: Path) -> None:
     # Regression: concurrent requests must not all select the same photo (TOCTOU
     # race) and must not raise InterfaceError from simultaneous sqlite3 access.

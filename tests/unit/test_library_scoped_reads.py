@@ -195,7 +195,7 @@ def test_upsert_rejects_reference_photos(database: sqlite3.Connection) -> None:
 # --- History ---
 
 
-def test_recent_for_client_is_library_scoped(database: sqlite3.Connection) -> None:
+def test_history_reads_are_library_scoped(database: sqlite3.Connection) -> None:
     repository = PhotoRepository(database)
     repository.upsert(_local("a" * 64, "/photos/a.jpg", "family"))
     repository.upsert(_local("b" * 64, "/photos/b.jpg", "work"))
@@ -207,6 +207,10 @@ def test_recent_for_client_is_library_scoped(database: sqlite3.Connection) -> No
         "a" * 64
     ]
     assert [event.photo_id for event in history.recent_for_client("work", "kitchen")] == ["b" * 64]
+    assert [e.photo_id for e in history.last_displayed_for_client("family", "kitchen")] == [
+        "a" * 64
+    ]
+    assert [e.photo_id for e in history.last_displayed_for_client("work", "kitchen")] == ["b" * 64]
 
 
 def test_record_rejects_a_photo_from_another_library(database: sqlite3.Connection) -> None:
