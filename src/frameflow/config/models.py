@@ -4,6 +4,8 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .defaults import (
+    DEFAULT_APPLE_BUDGET_PER_HOUR,
+    DEFAULT_APPLE_BUDGET_PER_LIBRARY_PER_HOUR,
     DEFAULT_AUTH_DISABLED,
     DEFAULT_DATABASE_PATH,
     DEFAULT_DISPLAY_MAX_EDGE,
@@ -62,6 +64,13 @@ class Settings(BaseSettings):
     # echo the value).
     reference_sync_enabled: bool = Field(default=DEFAULT_REFERENCE_SYNC_ENABLED)
     reference_sync_interval_seconds: int = Field(default=DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS)
+
+    # ADR-0014, RM7a. Apple requests per sliding hour, per library and overall; at least 1,
+    # checked by loader.validate_reference_budget_settings.
+    apple_budget_per_library_per_hour: int = Field(
+        default=DEFAULT_APPLE_BUDGET_PER_LIBRARY_PER_HOUR
+    )
+    apple_budget_per_hour: int = Field(default=DEFAULT_APPLE_BUDGET_PER_HOUR)
 
     # ADR-0014, RM6b. Megabytes per reference library; must be greater than 0.
     reference_cache_max_mb: int = Field(default=DEFAULT_REFERENCE_CACHE_MAX_MB, gt=0)

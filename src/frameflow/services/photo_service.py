@@ -156,7 +156,7 @@ class PhotoService:
         photos = self._photo_repository.list_all(library_id)
         history = self._history_repository.last_displayed_for_client(library_id, client_id)
         fetcher = self._reference_fetcher if skip_failed else None
-        if fetcher is not None and fetcher.pause.active():
+        if fetcher is not None and fetcher.blocked(library_id):
             cached_only = True
 
         while True:
@@ -276,7 +276,7 @@ class PhotoService:
         """
 
         fetcher, cache = self._reference_fetcher, self._display_images
-        if fetcher is None or cache is None or fetcher.pause.active():
+        if fetcher is None or cache is None or fetcher.blocked(library_id):
             return
         started = time.monotonic()
         fetch_ms = 0.0

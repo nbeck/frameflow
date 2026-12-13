@@ -13,14 +13,16 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Literal, Protocol
 
 from frameflow.domain import Photo, ReferenceSource
 from frameflow.infrastructure.logging import get_logger
 from frameflow.providers import ReferenceProvider, ReferenceProviderError, Throttled
 from frameflow.providers.cloudkit import CloudKitProvider
 from frameflow.security import LinkCipher, LinkCryptoError
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import LibraryRepository
 
 _logger = get_logger("frameflow.services.reference_fetch")
@@ -36,28 +38,80 @@ ProviderFactory = Callable[[str, str], ReferenceProvider]
 Lane = Literal["serve", "prefetch"]
 
 
-def _cloudkit_provider(library_id: str, link_token: str) -> ReferenceProvider:
-    return CloudKitProvider(library_id, link_token)
+def cloudkit_provider_factory(budget: RequestBudget | None = None) -> ProviderFactory:
+    """Return the default provider factory; its providers count each request on budget."""
+
+    def build(library_id: str, link_token: str) -> ReferenceProvider:
+        on_request = partial(budget.record, library_id) if budget is not None else None
+        return CloudKitProvider(library_id, link_token, on_request=on_request)
+
+    return build
+
+
+class PauseStore(Protocol):
+    """Where a pause is kept across restarts (storage.ApplePauseStore)."""
+
+    def load(self) -> tuple[datetime, str] | None: ...
+
+    def extend(self, until: datetime, reason: str) -> None: ...
 
 
 class ApplePause:
-    """One in-memory pause on every Apple call, shared by the sync worker and displays.
+    """One pause on every Apple call, shared by the sync worker and displays.
 
-    Whoever is throttled first sets it; both stop calling Apple until it ends. Kept in
-    memory only: storing it in the apple_pause table is RM7.
+    Whoever is throttled first sets it; both stop calling Apple until it ends. In memory on
+    the monotonic clock, and also written to the apple_pause row once a store is attached, so a
+    restart does not forget it (RM7a). Reads never touch the database.
     """
 
-    def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        monotonic: Callable[[], float] = time.monotonic,
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self._monotonic = monotonic
+        self._wall = wall
         self._lock = threading.Lock()
         self._until: float | None = None
+        self._store: PauseStore | None = None
 
-    def pause_for(self, seconds: float) -> float:
-        """Pause for at least `seconds` from now (never shortens a longer pause).
+    def attach_store(self, store: PauseStore) -> None:
+        """Keep every later pause in store, and apply a pause it already holds.
 
-        Returns the monotonic time the pause ends.
+        An expired or missing row is ignored. A store that cannot be read is logged and
+        skipped: the pause still works in memory.
         """
 
+        self._store = store
+        try:
+            stored = store.load()
+        except Exception as exc:  # a locked or missing table must not stop startup
+            _logger.warning("Apple pause could not be loaded: %s", type(exc).__name__)
+            return
+        if stored is None:
+            return
+        remaining = (stored[0] - self._wall()).total_seconds()
+        if remaining > 0:
+            self._extend_memory(remaining)
+            _logger.info("Apple paused for %.0fs more (reloaded after restart)", remaining)
+
+    def pause_for(self, seconds: float, reason: str = "throttled") -> float:
+        """Pause for at least `seconds` from now (never shortens a longer pause).
+
+        Returns the monotonic time the pause ends. With a store attached, the end is also
+        written there (a failed write is logged; the in-memory pause still holds).
+        """
+
+        until = self._extend_memory(seconds)
+        store = self._store
+        if store is not None:
+            try:
+                store.extend(self._wall() + timedelta(seconds=seconds), reason)
+            except Exception as exc:
+                _logger.warning("Apple pause could not be stored: %s", type(exc).__name__)
+        return until
+
+    def _extend_memory(self, seconds: float) -> float:
         with self._lock:
             until = self._monotonic() + seconds
             if self._until is None or until > self._until:
@@ -127,13 +181,17 @@ class ReferenceFetcher:
         cipher: LinkCipher,
         pause: ApplePause,
         *,
-        provider_factory: ProviderFactory = _cloudkit_provider,
+        provider_factory: ProviderFactory | None = None,
         timeout: float = FETCH_TIMEOUT_SECONDS,
+        budget: RequestBudget | None = None,
     ) -> None:
         self._libraries = libraries
         self._cipher = cipher
         self._pause = pause
-        self._provider_factory = provider_factory
+        self._budget = budget
+        self._provider_factory = (
+            provider_factory if provider_factory is not None else cloudkit_provider_factory(budget)
+        )
         self._timeout = timeout
         self._lock = threading.Lock()
         self._providers: dict[tuple[str, Lane], _Provider] = {}
@@ -142,6 +200,17 @@ class ReferenceFetcher:
     @property
     def pause(self) -> ApplePause:
         return self._pause
+
+    def blocked(self, library_id: str) -> bool:
+        """True while no Apple call may start for the library: paused, or a budget is spent.
+
+        Selection then serves cached photos only.
+        """
+
+        return self._pause.active() or self._budget_spent(library_id)
+
+    def _budget_spent(self, library_id: str) -> bool:
+        return self._budget is not None and not self._budget.allows(library_id)
 
     def prepare(self, photo: Photo, *, lane: Lane = "serve") -> FetchJob:
         """Return a job for the photo's rendition, reusing the library's provider in this lane.
@@ -154,6 +223,8 @@ class ReferenceFetcher:
             raise ValueError("only a reference photo has a rendition to fetch")
         if self._pause.active():
             raise FetchFailed("paused", record=False)
+        if self._budget_spent(photo.library_id):
+            raise FetchFailed("budget", record=False)
         library = self._libraries.get(photo.library_id)
         if library is None or library.provider == "local" or not library.link_token_enc:
             raise FetchFailed("no_link")
@@ -181,6 +252,8 @@ class ReferenceFetcher:
 
         if self._pause.active():
             raise FetchFailed("paused", record=False)
+        if self._budget_spent(job.library_id):
+            raise FetchFailed("budget", record=False)
         future: Future[bytes] = self._pool().submit(self._call, job)
         try:
             return future.result(timeout=self._timeout)
@@ -196,6 +269,8 @@ class ReferenceFetcher:
 
         if self._pause.active():
             raise FetchFailed("paused", record=False)
+        if self._budget_spent(job.library_id):
+            raise FetchFailed("budget", record=False)
         return self._call(job)
 
     def close(self) -> None:

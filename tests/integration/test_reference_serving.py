@@ -40,6 +40,7 @@ from frameflow.services import PhotoService
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ApplePause, FetchJob, ReferenceFetcher
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import LibraryRepository, PhotoRepository, initialize_database
 from frameflow.workers import ReferenceSyncState, ReferenceSyncWorker
 
@@ -782,3 +783,60 @@ def test_prefetch_store_failure_is_dropped(
     assert f"display prefetch library=family outcome={outcome}" in caplog.text
     assert world.failures.snapshot() == []
     assert world.history("kitchen") == [shown.id]
+
+
+# --- Apple request budget (RM7a) ---------------------------------------------------------
+
+
+def _spent_budget(world: World) -> RequestBudget:
+    budget = RequestBudget(2, 100, monotonic=world.clock)
+    budget.record("family")
+    budget.record("family")
+    return budget
+
+
+def _budgeted(world: World, budget: RequestBudget) -> PhotoService:
+    fetcher = ReferenceFetcher(
+        LibraryRepository(world.connection),
+        world.cipher,
+        world.pause,
+        provider_factory=lambda library_id, token: world.provider,
+        budget=budget,
+    )
+    world.fetchers.append(fetcher)
+    return world.service(fetcher)
+
+
+def test_spent_budget_serves_cached_photos_without_calling_the_provider(world: World) -> None:
+    first, second = _ordered(world, "asset-a", "asset-b")
+    uncached = world.add_photo(first)
+    cached = world.add_photo(second, cached=True)
+
+    served = _budgeted(world, _spent_budget(world)).get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == cached.id
+    assert world.provider.calls == []
+    assert not world.failures.contains(uncached.id)  # a budget is not the photo's fault
+
+
+def test_spent_budget_with_an_empty_cache_serves_nothing(world: World) -> None:
+    world.add_photo("asset-1")
+
+    service = _budgeted(world, _spent_budget(world))
+
+    assert service.get_next_display_image("family", "kitchen") is None
+    assert world.provider.calls == []
+    assert world.failures.snapshot() == []
+
+
+def test_budget_that_frees_lets_the_fetch_through(world: World) -> None:
+    photo = world.add_photo("asset-1")
+    budget = _spent_budget(world)
+    service = _budgeted(world, budget)
+    assert service.get_next_display_image("family", "kitchen") is None
+
+    world.clock.t += 3600.0
+    served = service.get_next_display_image("family", "kitchen")
+
+    assert served is not None and served.photo.id == photo.id
+    assert world.provider.calls == ["asset-1"]

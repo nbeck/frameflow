@@ -28,6 +28,12 @@ DEFAULT_REFERENCE_SYNC_ENABLED = False
 DEFAULT_REFERENCE_SYNC_INTERVAL_SECONDS = 3600
 MIN_REFERENCE_SYNC_INTERVAL_SECONDS = 900
 
+# ADR-0014, RM7a. Apple requests allowed in any sliding hour, counting sync and display fetches
+# alike. Checked by loader.validate_reference_budget_settings (at least 1), never by pydantic.
+DEFAULT_APPLE_BUDGET_PER_LIBRARY_PER_HOUR = 120
+DEFAULT_APPLE_BUDGET_PER_HOUR = 600
+MIN_APPLE_BUDGET = 1
+
 # ADR-0014, RM6b. Per-library cap on cached display JPEGs of reference libraries; the least
 # recently served files are evicted after each store. Local libraries are never evicted.
 DEFAULT_REFERENCE_CACHE_MAX_MB = 1024

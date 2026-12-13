@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import SecretStr
 
-from .defaults import MIN_REFERENCE_SYNC_INTERVAL_SECONDS
+from .defaults import MIN_APPLE_BUDGET, MIN_REFERENCE_SYNC_INTERVAL_SECONDS
 from .exceptions import ConfigurationError
 from .models import Settings
 
@@ -130,6 +130,20 @@ def validate_reference_sync_settings(settings: Settings) -> None:
         )
 
 
+def validate_reference_budget_settings(settings: Settings) -> None:
+    """Raise ConfigurationError if an Apple request budget is below 1.
+
+    The message names the setting and the minimum, never the configured value.
+    """
+
+    for name, value in (
+        ("FRAMEFLOW_APPLE_BUDGET_PER_LIBRARY_PER_HOUR", settings.apple_budget_per_library_per_hour),
+        ("FRAMEFLOW_APPLE_BUDGET_PER_HOUR", settings.apple_budget_per_hour),
+    ):
+        if value < MIN_APPLE_BUDGET:
+            raise ConfigurationError(f"{name} must be at least {MIN_APPLE_BUDGET}")
+
+
 def validate_settings(settings: Settings) -> None:
     """Raise ConfigurationError if settings reference invalid paths or unusable tokens."""
 
@@ -156,3 +170,4 @@ def validate_settings(settings: Settings) -> None:
     validate_auth_settings(settings)
     validate_link_key_setting(settings)
     validate_reference_sync_settings(settings)
+    validate_reference_budget_settings(settings)

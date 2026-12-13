@@ -22,10 +22,10 @@ from frameflow.derivatives import DisplayImageCache
 from frameflow.domain import Library
 from frameflow.infrastructure.logging import get_logger, redact_secrets
 from frameflow.providers import ReferenceProvider
-from frameflow.providers.cloudkit import CloudKitProvider
 from frameflow.security import LinkCipher, LinkCryptoError
 from frameflow.services import ReferenceSynchronizer, ReferenceSyncOutcome, ReferenceSyncResult
-from frameflow.services.reference_fetch import ApplePause
+from frameflow.services.reference_fetch import ApplePause, cloudkit_provider_factory
+from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import BUSY_TIMEOUT_SECONDS, LibraryRepository, open_existing
 
 _logger = get_logger("frameflow.workers.reference_sync")
@@ -44,10 +44,6 @@ LINK_KEY_DETAIL = "link_key"
 FAILED_DETAIL = "error"
 
 ProviderFactory = Callable[[str, str], ReferenceProvider]
-
-
-def _cloudkit_provider(library_id: str, link_token: str) -> ReferenceProvider:
-    return CloudKitProvider(library_id, link_token)
 
 
 @dataclass(frozen=True)
@@ -134,7 +130,10 @@ class ReferenceSyncWorker:
     - Each next poll is interval x uniform(0.8, 1.2) after the last one.
     - The first poll after startup, then one every 24 hours, is a full re-list.
     - A throttled poll pauses every library until the provider's retry time (at least 60 s).
-      The pause is shared with display fetches: a throttle seen by either stops both.
+      The pause is shared with display fetches: a throttle seen by either stops both. It is
+      stored in the database, so a restart keeps it (RM7a).
+    - A library whose Apple request budget is spent (its own, or the global one) is not
+      polled until the budget frees; the poll is moved there (RM7a).
     - One library failing never stops the others, and the local SyncLoop is separate.
     """
 
@@ -146,8 +145,9 @@ class ReferenceSyncWorker:
         interval_seconds: float,
         state: ReferenceSyncState,
         *,
-        provider_factory: ProviderFactory = _cloudkit_provider,
+        provider_factory: ProviderFactory | None = None,
         pause: ApplePause | None = None,
+        budget: RequestBudget | None = None,
         rng: random.Random | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -158,7 +158,10 @@ class ReferenceSyncWorker:
         self._cache = cache
         self._interval = float(interval_seconds)
         self._state = state
-        self._provider_factory = provider_factory
+        self._budget = budget
+        self._provider_factory = (
+            provider_factory if provider_factory is not None else cloudkit_provider_factory(budget)
+        )
         self._rng = rng or random.Random()  # noqa: S311 - scheduling jitter, not crypto
         self._monotonic = monotonic
         self._wall = wall
@@ -244,9 +247,29 @@ class ReferenceSyncWorker:
             for _, library_id in due:
                 if self._stop_event.is_set() or self._pause.active():
                     break
+                if self._budget_spent(library_id, now):
+                    continue
                 self._poll(repository, synchronizer, library_id)
 
         return self._delay(self._monotonic())
+
+    def _budget_spent(self, library_id: str, now: float) -> bool:
+        """True (and the poll moved to when the budget frees) if library_id may not poll now."""
+
+        if self._budget is None:
+            return False
+        scope = self._budget.exhausted(library_id)
+        if scope is None:
+            return False
+        wait = max(self._budget.wait_seconds(library_id), MIN_WAIT_SECONDS)
+        self._schedules[library_id].next_due = now + wait
+        _logger.warning(
+            "Reference sync %s held: %s Apple request budget spent; next try in %.0fs",
+            library_id,
+            scope,
+            wait,
+        )
+        return True
 
     def _refresh(self, connection: sqlite3.Connection, now: float) -> None:
         ids = [library.id for library in LibraryRepository(connection).reference_libraries()]
@@ -315,7 +338,12 @@ class ReferenceSyncWorker:
                 return self._cipher.decrypt(library.id, library.link_token_enc)
             except LinkCryptoError as exc:
                 reason = type(exc).__name__
-        repository.set_status(library.id, "degraded", LINK_KEY_DETAIL)
+        repository.set_status(
+            library.id,
+            "degraded",
+            LINK_KEY_DETAIL,
+            expected_link_token_enc=library.link_token_enc,
+        )
         _logger.warning(
             "Reference sync %s: link cannot be decrypted (%s); library degraded",
             library.id,

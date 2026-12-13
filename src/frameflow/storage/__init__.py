@@ -1,5 +1,6 @@
 """FrameFlow storage package."""
 
+from .apple_pause import ApplePauseStore
 from .database import (
     BUSY_TIMEOUT_SECONDS,
     DatabaseUnavailableError,
@@ -22,6 +23,7 @@ from .schema import DEFAULT_LIBRARY_ID
 __all__ = [
     "BUSY_TIMEOUT_SECONDS",
     "DEFAULT_LIBRARY_ID",
+    "ApplePauseStore",
     "DatabaseUnavailableError",
     "DisplayExistsError",
     "DisplayRepository",

@@ -135,7 +135,9 @@ class ReferenceSynchronizer:
         except Throttled as exc:
             return self._throttled(library, exc.retry_after)
         except LinkRevoked:
-            self._libraries.set_status(slug, "degraded", LINK_REVOKED)
+            skipped = self._write_status(library, "degraded", LINK_REVOKED)
+            if skipped is not None:
+                return ReferenceSyncResult(skipped)
             _logger.warning("Reference sync %s: link revoked; library degraded", slug)
             return ReferenceSyncResult(ReferenceSyncOutcome.LINK_REVOKED)
         except Exception as exc:  # the poll fails; nothing is written
@@ -172,7 +174,9 @@ class ReferenceSynchronizer:
 
         if n > 0 and r * 2 > n and library.status_detail != ANOMALY_ACCEPTED:
             # Held: nothing applied, provider state not advanced. Recomputed every poll.
-            self._libraries.set_status(slug, "degraded", ANOMALY)
+            skipped = self._write_status(library, "degraded", ANOMALY)
+            if skipped is not None:
+                return replace(counts, outcome=skipped)
             _logger.warning(
                 "Reference sync %s held: listing would remove %d of %d available photos"
                 " (complete=%s); run `frameflow admin library accept-sync %s` to apply it",
@@ -229,11 +233,40 @@ class ReferenceSynchronizer:
         until = self._clock() + timedelta(seconds=max(retry_after, MIN_THROTTLE_SECONDS))
         # Keep an operator's accept-sync: it is consumed only by a successful apply.
         detail = ANOMALY_ACCEPTED if library.status_detail == ANOMALY_ACCEPTED else None
-        self._libraries.set_status(library.id, "throttled", detail, until)
+        # The pause is the provider's, not the link's: it still applies if the status is skipped.
+        self._write_status(library, "throttled", detail, until)
         _logger.warning(
             "Reference sync %s: throttled by the provider until %s", library.id, until.isoformat()
         )
         return ReferenceSyncResult(ReferenceSyncOutcome.THROTTLED, throttled_until=until)
+
+    def _write_status(
+        self,
+        library: Library,
+        status: str,
+        detail: str | None,
+        throttled_until: datetime | None = None,
+    ) -> ReferenceSyncOutcome | None:
+        """Write a status under the link this poll started with (RM5b Q1).
+
+        Returns None when written. If the library was removed, or `library set-link` replaced
+        its link during the poll, nothing is written and the matching outcome comes back, so a
+        poll that began under the old link cannot change the new link's status.
+        """
+
+        if self._libraries.set_status(
+            library.id,
+            status,
+            detail,
+            throttled_until,
+            expected_link_token_enc=library.link_token_enc,
+        ):
+            return None
+        if self._libraries.get(library.id) is None:
+            _logger.info("Reference sync %s: library removed during the poll", library.id)
+            return ReferenceSyncOutcome.LIBRARY_GONE
+        _logger.info("Reference sync %s: link changed during the poll; status kept", library.id)
+        return ReferenceSyncOutcome.LINK_CHANGED
 
     def _failed(
         self, slug: str, phase: str, exc: Exception, secrets: Iterable[str]
