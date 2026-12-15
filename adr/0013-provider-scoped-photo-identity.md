@@ -155,6 +155,57 @@ provider reference. `Photo.source_path` is no longer a non-optional field on eve
 - Uniqueness rules are scoped by library: `(library_id, provider_asset_id)` is unique for
   reference rows.
 
+### Legacy provider `ss` (Draft, issue #157)
+
+- Status of this section: **Draft**. It becomes Accepted, with the results, after the manual
+  check (`scripts/sharedstreams_manual_check.py`) has run against a real album. Until then no
+  `ss` library can be added: the link parser still refuses legacy links.
+- Scope: legacy "Public Website" shared album links (`https://www.icloud.com/sharedalbum/#…`),
+  read through the sharedstreams API. Nothing here changes `local` or `ck`.
+
+**Identity.** The formula in rule 2 is used unchanged, with `provider = ss` and
+`provider_asset_id = photoGuid`:
+`ss-<sha256 hex of "ss\n<library_id>\n<photoGuid>">`. The raw `photoGuid` is stored only in
+`provider_asset_id`, never in URLs, logs or cache paths.
+
+**Rule 3 does not apply.** A `photoGuid` names an entry in the album. It is not a fingerprint
+of the image.
+
+- **An edit that keeps the guid** is a metadata update. The chosen derivative's checksum is
+  the row's `rendition_checksum` and `change_tag`; when it changes, the display JPEG is
+  rendered again and history is kept.
+- **A photo removed and added again** gets a new guid. It is a new photo with no history.
+- **The same image posted twice** is two guids and two photos, as for `ck`.
+- Inferred until the check: that guids are identical across two listings of an unchanged
+  album.
+
+**Rules 4 and 5 apply as written.** Every `ss` listing is complete (the API has no change
+feed that FrameFlow relies on), so "removed" always means "absent from a complete listing".
+The 50% anomaly hold applies to `ss` as it does to `ck`.
+
+**Rule 6, restated.** Moving a family between providers restarts display history:
+
+- local folder to `ss`: new IDs, new history;
+- `ss` to `ck` (the owner upgrades the album): new IDs, new history. The old library is
+  removed with `library remove`, not converted.
+
+**Rule 7 applies as written.**
+
+**Revoked links: an inferred, narrow mapping.** Apple does not document what a turned-off
+legacy link answers, and the family album cannot be turned off to test.
+
+- `LinkRevoked` is raised only for the one status the check's unknown-token probe returns,
+  only on a listing, and only at a partition host that an earlier successful listing
+  confirmed. A partition move (330) is never a revoke.
+- If the probe is not run, or its answer is unclear, `ss` raises no `LinkRevoked` at all. A
+  dead link then shows as "provider unavailable", and the operator removes the library by
+  hand.
+- A probe answer is a stand-in, not proof. The two-poll confirmation before a purge
+  (ADR-0014) still applies.
+
+**Not read.** Album name, owner and contributor names and captions are in the listing body.
+They are never bound to a variable, stored, logged or put in an error.
+
 ### Where `Photo.id` is stored
 
 - `photo_history.photo_id` references `photos(content_hash)` today. Reference rows store
@@ -202,8 +253,8 @@ ADR-0011's amendments. ADR-0012's body was not otherwise rewritten:
     `frameflow admin library accept-sync <slug>`, rather than delete history. The 50%
     threshold and the hold were confirmed by Nate on 2026-12-05.
 - **Deferred:**
-  - Legacy album identity: the `photoGuid` from sharedstreams. The `ss` prefix is reserved
-    for it.
+  - Legacy album identity: no longer deferred. See "Legacy provider `ss`" above (Draft until
+    the manual check, issue #157).
   - Videos and Live Photos.
   - Renaming `content_hash` (known tech debt in the build plan).
   - Merging a family's history if it later moves between providers.
