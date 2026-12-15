@@ -56,6 +56,10 @@ Albums (OS 27 share links) on their displays, without storing originals:
 | RM6 | Cache-backed serving path | L | A family's display shows their photos | RM2, RM5 |
 | RM7 | Hardening: budgets, revoke purge, degraded mode | M | Polite, bounded and self-cleaning in production | RM6 |
 | RM8 | Follow-up: rename `content_hash` to `photo_key` (see "Known tech debt") | M | Schema v10; no behavior change | RM7 |
+| SSa | Legacy albums: manual check script, ADR-0013 draft section | M | A script only Nate runs; no behavior change | RM7 |
+| SSb | Legacy albums: `SharedStreamsProvider` (offline) | L | Adapter and unit tests, unused at runtime | SSa and its check results |
+| SSc | Legacy albums: contract suite over `ck` and `ss` | M | Tests only | SSb |
+| SSd | Legacy albums: link parsing, provider dispatch, docs | M | A family can be added with a legacy album link | SSc |
 
 ## RM1: Schema v7 and the library model
 
@@ -447,15 +451,49 @@ Decisions for the split (Nate, 2026-12-06):
 - `/status` shows budget use well under the limits after a day.
 - Run `key rotate` on a copy of the database, and check that the libraries still sync.
 
+## SS: Legacy shared albums (`ss` provider)
+
+Issue #157. Lets a family use a legacy "Public Website" shared album link without upgrading
+the album. Identity and the revoke rule are in ADR-0013, "Legacy provider `ss`" (Draft until
+the manual check).
+
+**Scope**
+
+- **SSa.** `scripts/sharedstreams_manual_check.py`, the ADR-0013 draft section and this
+  roadmap entry. No package code and no tests; the script is not imported.
+- **SSb.** New `providers/sharedstreams.py`: partition host, one 330 follow, complete
+  listings, derivative choice, download-host allowlist and error mapping. Synthetic fixtures
+  and unit tests. Not wired in.
+- **SSc.** The reference provider contract suite runs over both `ck` and `ss`.
+- **SSd.** `security/share_link.py` accepts the legacy form. The provider factory takes the
+  library and picks the provider. Operator docs, the album-owner notice and ADR status are
+  updated. This is the only part that changes runtime behavior and needs a deploy.
+
+**Rules**
+
+- SSb does not start until Nate has run the SSa check and its output is recorded; the plan
+  is re-checked against that output first.
+- No part calls Apple in CI or from a development session.
+- Album name, people's names, captions, the token and download URLs are never stored, logged
+  or put in an error.
+
+**Nate verifies**
+
+- After SSa: run the check script against the family album and record its output (counts and
+  yes/no only) for issue #157.
+- After SSd: add a library with the legacy link, see it sync, point a display at it, and see
+  `/status` show the library as `ok` with budget use under the limits.
+
 ## Out of scope
 
 - Videos and the video part of Live Photos; a Live Photo's still image is shown as a normal photo (ADR-0014, 2026-12-06).
-- Legacy "Public Website" albums (`ss` provider).
 - Per-family admin, logins or self-service.
 - Paid tiers, public signup and billing.
 - Moving Beck Family off the local folder.
 
-These match ADR-0014's out-of-scope list. Any of them needs a new ADR, or an amendment, first.
+These match ADR-0014's out-of-scope list, except legacy "Public Website" albums, which moved
+into scope with the SS milestones (ADR-0013, "Legacy provider `ss`"). Any of the rest needs a
+new ADR, or an amendment, first.
 
 ## Known tech debt
 
