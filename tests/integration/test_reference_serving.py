@@ -91,7 +91,9 @@ class FakeProvider:
             raise self.listing_error
         raise AssertionError("no listing scripted")
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
         self.calls.append(provider_asset_id)
         self.started.set()
         if self.release is not None and self.hold in (None, provider_asset_id):

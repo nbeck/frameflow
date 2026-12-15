@@ -83,7 +83,9 @@ class FakeProvider:
             raise result
         return result
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:  # pragma: no cover - unused
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:  # pragma: no cover - unused
         raise AssertionError("the worker never fetches renditions")
 
 

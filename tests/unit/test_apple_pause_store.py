@@ -55,7 +55,9 @@ class FakeProvider:
         self.calls.append("list")
         raise AssertionError("no listing during a pause")
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
         self.calls.append(provider_asset_id)
         return b"jpeg-bytes"
 

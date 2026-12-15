@@ -57,13 +57,17 @@ class FakeProvider:
     result: bytes | Exception = b"jpeg-bytes"
     release: threading.Event | None = None
     calls: list[str] = field(default_factory=list)
+    checksums: list[str | None] = field(default_factory=list)
     provider: str = "ck"
 
     def list_changes(self, state: ReferenceState) -> ReferenceListing:  # pragma: no cover
         raise AssertionError("the fetcher never lists")
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
         self.calls.append(provider_asset_id)
+        self.checksums.append(rendition_checksum)
         if self.release is not None:
             self.release.wait(5)
         if isinstance(self.result, Exception):
@@ -167,6 +171,22 @@ def test_fetch_returns_the_rendition_bytes(world: World) -> None:
     assert data == b"jpeg-bytes"
     assert world.factory.provider.calls == [ASSET]
     assert world.factory.tokens == [SECRET]
+    fetcher.close()
+
+
+def test_fetch_passes_the_stored_rendition_checksum(world: World) -> None:
+    fetcher = world.fetcher()
+    listed = Photo(
+        id=reference_photo_id("ck", "family", ASSET),
+        library_id="family",
+        source=ReferenceSource("ck", ASSET, rendition_checksum="synth-sum-aaaa"),
+    )
+
+    fetcher.fetch(fetcher.prepare(listed))
+    fetcher.fetch(fetcher.prepare(_photo()))  # a row with no stored checksum
+
+    assert world.factory.provider.checksums == ["synth-sum-aaaa", None]
+    assert "synth-sum-aaaa" not in repr(fetcher.prepare(listed))
     fetcher.close()
 
 

@@ -19,6 +19,7 @@ from .protocols import (
     Throttled,
     TokenExpired,
 )
+from .sharedstreams import SharedStreamsProvider
 
 __all__ = [
     "CloudKitProvider",
@@ -34,6 +35,7 @@ __all__ = [
     "ReferenceState",
     "RenditionGone",
     "RenditionRef",
+    "SharedStreamsProvider",
     "Throttled",
     "TokenExpired",
 ]

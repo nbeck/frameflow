@@ -1,0 +1,22 @@
+{
+  "locations": {
+    "synthetic.icloud-content.com": {
+      "scheme": "http",
+      "hosts": [
+        "synthetic.icloud-content.com"
+      ]
+    }
+  },
+  "items": {
+    "synth-sum-aaaa-s": {
+      "url_expiry": "2030-01-01T00:20:00Z",
+      "url_location": "synthetic.icloud-content.com",
+      "url_path": "/S/SIGNEDURLSYNTH-small/IMG_0001.JPG?o=SIGNEDURLSYNTH&v=1"
+    },
+    "synth-sum-aaaa": {
+      "url_expiry": "2030-01-01T00:20:00Z",
+      "url_location": "synthetic.icloud-content.com",
+      "url_path": "/S/SIGNEDURLSYNTH-large/IMG_0001.JPG?o=SIGNEDURLSYNTH&v=1"
+    }
+  }
+}

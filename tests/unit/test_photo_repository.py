@@ -471,6 +471,27 @@ def test_apply_update_keeps_date_and_flags_changed_renditions(tmp_path: Path) ->
         database.close()
 
 
+def test_reads_carry_the_stored_rendition_checksum(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        _apply(database, [_values("A", checksum="sum-9")])
+        repository = PhotoRepository(database)
+        photo_id = reference_photo_id("ck", "smiths", "A")
+
+        fetched = repository.get_by_id("smiths", photo_id)
+        (listed,) = repository.list_all("smiths")
+
+        for photo in (fetched, listed):
+            assert photo is not None
+            assert isinstance(photo.source, ReferenceSource)
+            assert photo.source.rendition_checksum == "sum-9"
+            # Not identity: the checksum changes without the photo changing.
+            assert photo.source == ReferenceSource("ck", "A")
+            assert "sum-9" not in repr(photo.source)
+    finally:
+        database.close()
+
+
 def test_apply_removes_rows_by_history(tmp_path: Path) -> None:
     database = _reference_db(tmp_path)
     shown = reference_photo_id("ck", "smiths", "shown")

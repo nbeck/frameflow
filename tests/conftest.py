@@ -27,6 +27,7 @@ from frameflow.storage import DisplayRepository, LibraryRepository, initialize_d
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
 CLOUDKIT_FIXTURES = Path(__file__).parent / "fixtures" / "cloudkit"
+SHAREDSTREAMS_FIXTURES = Path(__file__).parent / "fixtures" / "sharedstreams"
 
 
 @pytest.fixture(autouse=True)
@@ -223,13 +224,45 @@ def fake_transport() -> Iterator[FakeTransport]:
     assert not unused, f"scripted responses left unused: {unused}"
 
 
-@pytest.fixture
-def cloudkit_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make any real network use fail loudly: the default transport and socket connects."""
-
+def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def blocked(*_args: object, **_kwargs: object) -> Any:
         raise RuntimeError("network blocked in tests")
 
     monkeypatch.setattr(UrllibTransport, "__call__", blocked)
     monkeypatch.setattr(socket.socket, "connect", blocked)
     monkeypatch.setattr(socket, "create_connection", blocked)
+
+
+@pytest.fixture
+def cloudkit_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any real network use fail loudly: the default transport and socket connects."""
+
+    _block_network(monkeypatch)
+
+
+# --- Legacy shared album reference provider (issue #157) --------------------------------
+
+
+def ss_fixture(name: str) -> dict[str, Any]:
+    """Load one synthetic sharedstreams fixture (tests/fixtures/sharedstreams/<name>.json)."""
+
+    data: dict[str, Any] = json.loads((SHAREDSTREAMS_FIXTURES / f"{name}.json").read_text())
+    return data
+
+
+def ss_response(
+    name_or_body: str | Mapping[str, Any],
+    status: int = 200,
+    headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
+    """An HttpResponse whose body is a fixture (by name) or the given JSON object."""
+
+    body = ss_fixture(name_or_body) if isinstance(name_or_body, str) else name_or_body
+    return HttpResponse(status=status, headers=dict(headers or {}), body=json.dumps(body).encode())
+
+
+@pytest.fixture
+def sharedstreams_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any real network use fail loudly, as cloudkit_no_network does."""
+
+    _block_network(monkeypatch)

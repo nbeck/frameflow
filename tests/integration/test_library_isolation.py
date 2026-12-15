@@ -229,7 +229,9 @@ def test_reference_poll_and_local_sync_leave_each_other_alone(tmp_path: Path) ->
         def list_changes(self, state: ReferenceState) -> ReferenceListing:
             return listing
 
-        def fetch_rendition(self, provider_asset_id: str) -> bytes:  # pragma: no cover
+        def fetch_rendition(
+            self, provider_asset_id: str, *, rendition_checksum: str | None = None
+        ) -> bytes:  # pragma: no cover
             raise AssertionError("never fetched")
 
     db_path = tmp_path / "frameflow.db"

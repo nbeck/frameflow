@@ -255,7 +255,9 @@ class FakeProvider:
     def list_changes(self, state: ReferenceState) -> ReferenceListing:  # pragma: no cover
         raise AssertionError("the fetcher never lists")
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
         self.calls.append(provider_asset_id)
         return b"jpeg-bytes"
 

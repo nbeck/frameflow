@@ -19,13 +19,19 @@ class ReferenceProvider(Protocol):
     One instance serves one library. Calls are synchronous, like FileProvider.
     """
 
-    provider: str  # short fixed name, "ck" for OS 27 CloudKit share links
+    provider: str  # short fixed name: "ck" (OS 27 CloudKit share links), "ss" (legacy albums)
 
     def list_changes(self, state: ReferenceState) -> ReferenceListing:
         """Return what changed since state (a full listing when state has no sync token)."""
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
-        """Return one display rendition's bytes, in memory. Never written to disk."""
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
+        """Return one display rendition's bytes, in memory. Never written to disk.
+
+        rendition_checksum is the checksum stored for the photo at its last listing. "ss"
+        needs it to pick the rendition without listing the album again; "ck" ignores it.
+        """
 
 
 class ReferenceProviderError(Exception):
