@@ -26,7 +26,8 @@ _PHOTO_COLUMNS = """
     height,
     image_format,
     modified_at,
-    provider_asset_id
+    provider_asset_id,
+    rendition_checksum
 """
 
 # The ADR-0013 read rule, for one library. A row's kind is provider_asset_id: set only on
@@ -503,7 +504,12 @@ def _row_to_photo(row: sqlite3.Row | tuple[object, ...]) -> Photo:
         provider, _ = split_photo_id(content_hash)
         if provider is None:
             raise ValueError(f"Reference photo ID has no provider prefix: {content_hash}")
-        source = ReferenceSource(provider=provider, provider_asset_id=str(provider_asset_id))
+        checksum = row[9]
+        source = ReferenceSource(
+            provider=provider,
+            provider_asset_id=str(provider_asset_id),
+            rendition_checksum=None if checksum is None else str(checksum),
+        )
     else:
         source = LocalSource(Path(str(row[1])))
 

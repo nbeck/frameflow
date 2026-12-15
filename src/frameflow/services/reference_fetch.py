@@ -170,11 +170,16 @@ class _Provider:
 
 @dataclass(frozen=True)
 class FetchJob:
-    """One prepared fetch: the library's provider and the asset to ask it for."""
+    """One prepared fetch: the library's provider and the asset to ask it for.
+
+    rendition_checksum is the checksum stored for the photo's display rendition. "ss" picks
+    the rendition by it; "ck" ignores it.
+    """
 
     library_id: str
     entry: _Provider = field(repr=False)
     asset_id: str = field(repr=False)
+    rendition_checksum: str | None = field(default=None, repr=False)
 
 
 class ReferenceFetcher:
@@ -249,7 +254,9 @@ class ReferenceFetcher:
                 finally:
                     del token
                 self._providers[(library.id, lane)] = entry
-        return FetchJob(library.id, entry, photo.source.provider_asset_id)
+        return FetchJob(
+            library.id, entry, photo.source.provider_asset_id, photo.source.rendition_checksum
+        )
 
     def fetch(self, job: FetchJob) -> bytes:
         """Return the rendition's bytes, waiting at most the timeout.
@@ -303,7 +310,9 @@ class ReferenceFetcher:
         # counters in plain attributes.
         try:
             with job.entry.lock:
-                return job.entry.provider.fetch_rendition(job.asset_id)
+                return job.entry.provider.fetch_rendition(
+                    job.asset_id, rendition_checksum=job.rendition_checksum
+                )
         except Throttled as exc:
             seconds = max(exc.retry_after, MIN_PAUSE_SECONDS)
             self._pause.pause_for(seconds)

@@ -52,7 +52,8 @@ PROBE_FLAG = "--probe-unknown-token"
 LINK_HOSTS = ("www.icloud.com", "icloud.com")
 LINK_PATHS = ("/sharedalbum", "/sharedalbum/")
 MAX_LINK_LENGTH = 2048
-TOKEN = re.compile(r"[AB][0-9A-Za-z]{9,63}")
+# The whole link fragment is the token, underscore included; no fixed length is assumed.
+TOKEN = re.compile(r"[A-Za-z][0-9A-Za-z_]{9,127}")
 BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 PARTITION_HOST = re.compile(r"p[0-9]{1,3}-sharedstreams\.icloud\.com")
 MOVED_STATUS = 330
@@ -110,15 +111,23 @@ def parse_link(text: str) -> str | None:
         return None
     if (parts.hostname or "").lower() not in LINK_HOSTS or parts.path not in LINK_PATHS:
         return None
-    return parts.fragment if TOKEN.fullmatch(parts.fragment) else None
+    token = parts.fragment
+    if not TOKEN.fullmatch(token) or "_" in partition_digits(token):
+        return None
+    return token
+
+
+def partition_digits(token: str) -> str:
+    """The token's partition characters: one after a first "A", otherwise two."""
+
+    return token[1] if token[0] == "A" else token[1:3]
 
 
 def computed_host(token: str) -> str:
-    """The partition host worked out from the token (A: one base62 digit; B: two)."""
+    """The partition host worked out from the token's base62 partition characters."""
 
-    digits = token[1] if token[0] == "A" else token[1:3]
     partition = 0
-    for digit in digits:
+    for digit in partition_digits(token):
         partition = partition * 62 + BASE62.index(digit)
     return f"p{partition:02d}-sharedstreams.icloud.com"
 

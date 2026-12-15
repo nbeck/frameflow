@@ -68,11 +68,14 @@ class ReferenceSource:
     """A photo that lives at a provider and has no local original (ADR-0013).
 
     provider_asset_id is left out of repr: logs never include raw provider asset IDs
-    (ADR-0014).
+    (ADR-0014). rendition_checksum is the stored checksum of the display rendition, passed
+    to the provider on a fetch. It is not part of the photo's identity, so it is left out of
+    comparison, hashing and repr.
     """
 
     provider: str
     provider_asset_id: str = field(repr=False)
+    rendition_checksum: str | None = field(default=None, repr=False, compare=False)
 
 
 PhotoSource = LocalSource | ReferenceSource

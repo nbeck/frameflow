@@ -1,0 +1,88 @@
+{
+  "streamCtag": "SYNTH-CTAG-0001",
+  "streamName": "SYNTHALBUMNAME",
+  "userFirstName": "SYNTHFIRST",
+  "userLastName": "SYNTHLAST",
+  "itemsReturned": "3",
+  "locations": {},
+  "photos": [
+    {
+      "photoGuid": "SYNTH-GUID-0001",
+      "batchGuid": "SYNTH-BATCH-0001",
+      "caption": "SYNTHCAPTION 1",
+      "contributorFirstName": "SYNTHFIRST",
+      "contributorLastName": "SYNTHLAST",
+      "contributorFullName": "SYNTHFIRST SYNTHLAST",
+      "dateCreated": "2020-01-01T10:00:00Z",
+      "batchDateCreated": "2020-02-01T12:30:00Z",
+      "width": "4096",
+      "height": "3072",
+      "derivatives": {
+        "342": {
+          "checksum": "synth-sum-aaaa-s",
+          "fileSize": "30001",
+          "width": "342",
+          "height": "256"
+        },
+        "2048": {
+          "checksum": "synth-sum-aaaa",
+          "fileSize": "900001",
+          "width": "2048",
+          "height": "1536"
+        }
+      }
+    },
+    {
+      "photoGuid": "SYNTH-GUID-0002",
+      "batchGuid": "SYNTH-BATCH-0002",
+      "caption": "SYNTHCAPTION 2",
+      "contributorFirstName": "SYNTHFIRST",
+      "contributorLastName": "SYNTHLAST",
+      "contributorFullName": "SYNTHFIRST SYNTHLAST",
+      "dateCreated": "2020-01-02T10:00:00Z",
+      "batchDateCreated": "2020-02-02T12:30:00Z",
+      "width": "3072",
+      "height": "4096",
+      "derivatives": {
+        "342": {
+          "checksum": "synth-sum-bbbb-s",
+          "fileSize": "30002",
+          "width": "256",
+          "height": "342"
+        },
+        "2048": {
+          "checksum": "synth-sum-bbbb",
+          "fileSize": "900002",
+          "width": "1536",
+          "height": "2048"
+        }
+      }
+    },
+    {
+      "photoGuid": "SYNTH-GUID-0003",
+      "batchGuid": "SYNTH-BATCH-0003",
+      "caption": "SYNTHCAPTION 3",
+      "contributorFirstName": "SYNTHFIRST",
+      "contributorLastName": "SYNTHLAST",
+      "contributorFullName": "SYNTHFIRST SYNTHLAST",
+      "dateCreated": "2020-01-03T10:00:00Z",
+      "batchDateCreated": "2020-02-03T12:30:00Z",
+      "width": "4096",
+      "height": "2730",
+      "derivatives": {
+        "342": {
+          "checksum": "synth-sum-cccc-s",
+          "fileSize": "30003",
+          "width": "342",
+          "height": "256"
+        },
+        "2048": {
+          "checksum": "synth-sum-cccc",
+          "fileSize": "900003",
+          "width": "2048",
+          "height": "1365"
+        }
+      }
+    }
+  ]
+}

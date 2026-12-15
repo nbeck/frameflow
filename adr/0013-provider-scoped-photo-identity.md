@@ -179,9 +179,15 @@ of the image.
 - Inferred until the check: that guids are identical across two listings of an unchanged
   album.
 
-**Rules 4 and 5 apply as written.** Every `ss` listing is complete (the API has no change
-feed that FrameFlow relies on), so "removed" always means "absent from a complete listing".
-The 50% anomaly hold applies to `ss` as it does to `ck`.
+**Rules 4 and 5 apply as written.** "Removed" always means "absent from a complete listing".
+
+- A full `ss` listing (sent with no `streamCtag`) is complete. The API has no change feed
+  that FrameFlow relies on.
+- A poll that sends the stored `streamCtag` and gets back no photos and the same
+  `streamCtag` is "unchanged". It is an empty, incomplete listing: nothing is added,
+  updated or removed. Any other answer is followed by a full listing.
+- The daily full relist always asks for a full listing.
+- The 50% anomaly hold applies to `ss` as it does to `ck`.
 
 **Rule 6, restated.** Moving a family between providers restarts display history:
 
@@ -194,14 +200,14 @@ The 50% anomaly hold applies to `ss` as it does to `ck`.
 **Revoked links: an inferred, narrow mapping.** Apple does not document what a turned-off
 legacy link answers, and the family album cannot be turned off to test.
 
-- `LinkRevoked` is raised only for the one status the check's unknown-token probe returns,
-  only on a listing, and only at a partition host that an earlier successful listing
-  confirmed. A partition move (330) is never a revoke.
-- If the probe is not run, or its answer is unclear, `ss` raises no `LinkRevoked` at all. A
-  dead link then shows as "provider unavailable", and the operator removes the library by
-  hand.
-- A probe answer is a stand-in, not proof. The two-poll confirmation before a purge
-  (ADR-0014) still applies.
+- `LinkRevoked` is raised only for a 404 on a full listing, and only at a partition host
+  that an earlier successful listing confirmed. A partition move (330) is never a revoke.
+- At any other host, and on every fetch call, a 404 is "provider unavailable".
+- The 404 is a stand-in for a disabled link, not proof. The manual check (2026-12-15, one
+  real album) saw it for a token that names no album; the random-token probe was not run. If
+  a disabled link answers something else, it shows as "provider unavailable", and the
+  operator removes the library by hand.
+- The two-poll confirmation before a purge (ADR-0014) still applies.
 
 **Not read.** Album name, owner and contributor names and captions are in the listing body.
 They are never bound to a variable, stored, logged or put in an error.

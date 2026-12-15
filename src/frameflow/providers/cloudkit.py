@@ -365,12 +365,15 @@ class CloudKitProvider:
         )
         return listing
 
-    def fetch_rendition(self, provider_asset_id: str) -> bytes:
+    def fetch_rendition(
+        self, provider_asset_id: str, *, rendition_checksum: str | None = None
+    ) -> bytes:
         """Return one display rendition's bytes, in memory (plan 2.4). Never written to disk.
 
         Looks the master up for a fresh signed URL and downloads the rendition listing would
         choose. A 410 gets one fresh lookup and one more download; a second 410, or a master
-        no longer in the album, raises RenditionGone.
+        no longer in the album, raises RenditionGone. rendition_checksum is part of the
+        ReferenceProvider signature and is not used here.
         """
 
         if not provider_asset_id:
