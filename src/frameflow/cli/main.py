@@ -31,8 +31,9 @@ EXIT_CONFIG = 3
 MAX_STDIN_CHARS = 4096
 _LINK_PROMPT = "Shared album link: "
 _ARGV_LINK_MESSAGE = "links are read from stdin, never from the command line"
-# Anything that looks like a link, or a legacy #B0… fragment, is refused before parsing.
-_LINK_LIKE = re.compile(r"://|icloud\.com|#[A-Za-z0-9]{8,}", re.IGNORECASE)
+# Anything that looks like a link, or a legacy album #<token> fragment (the token may hold an
+# underscore), is refused before parsing.
+_LINK_LIKE = re.compile(r"://|icloud\.com|#[A-Za-z0-9_]{8,}", re.IGNORECASE)
 # argparse messages that name only options, never the values given.
 _SAFE_PARSER_MESSAGES = ("the following arguments are required:",)
 

@@ -49,8 +49,8 @@ For the `local` provider, ADR-0012 stands as written:
 
 For a reference provider, `Photo.id` is a deterministic string built from three parts:
 
-- `provider`: a short fixed name, for example `ck` for OS 27 CloudKit share links. A later
-  legacy "Public Website" adapter would use `ss`.
+- `provider`: a short fixed name, for example `ck` for OS 27 CloudKit share links. Legacy
+  "Public Website" albums use `ss` (see "Legacy provider `ss`" below).
 - `library_id`: the FrameFlow library the photo belongs to (ADR-0014).
 - `provider_asset_id`: the provider's stable asset ID. For `ck` it is the `CPLMaster` record
   name.
@@ -155,11 +155,12 @@ provider reference. `Photo.source_path` is no longer a non-optional field on eve
 - Uniqueness rules are scoped by library: `(library_id, provider_asset_id)` is unique for
   reference rows.
 
-### Legacy provider `ss` (Draft, issue #157)
+### Legacy provider `ss` (Accepted, issue #157)
 
-- Status of this section: **Draft**. It becomes Accepted, with the results, after the manual
-  check (`scripts/sharedstreams_manual_check.py`) has run against a real album. Until then no
-  `ss` library can be added: the link parser still refuses legacy links.
+- Status of this section: **Accepted** (2026-12-15), after the manual check
+  (`scripts/sharedstreams_manual_check.py`) ran against one real album of a few thousand
+  items. The results are in "Manual check results" at the end of this section. The link
+  parser accepts legacy links, and `library add` stores them with provider `ss`.
 - Scope: legacy "Public Website" shared album links (`https://www.icloud.com/sharedalbum/#…`),
   read through the sharedstreams API. Nothing here changes `local` or `ck`.
 
@@ -176,8 +177,7 @@ of the image.
   rendered again and history is kept.
 - **A photo removed and added again** gets a new guid. It is a new photo with no history.
 - **The same image posted twice** is two guids and two photos, as for `ck`.
-- Inferred until the check: that guids are identical across two listings of an unchanged
-  album.
+- Verified on one album: guids are identical across two listings of an unchanged album.
 
 **Rules 4 and 5 apply as written.** "Removed" always means "absent from a complete listing".
 
@@ -211,6 +211,35 @@ legacy link answers, and the family album cannot be turned off to test.
 
 **Not read.** Album name, owner and contributor names and captions are in the listing body.
 They are never bound to a variable, stored, logged or put in an error.
+
+**Manual check results.** One run on 2026-12-15 against one real album of a few thousand
+items. Each line is **Verified on one album** unless it says otherwise. No count, name or
+link from that album is recorded in this repository.
+
+- **Token.** The token is the whole link fragment, including one `_`. Sending only the part
+  before the `_` was answered "not found". The rule is `^[A-Za-z][0-9A-Za-z_]{9,127}$`, with
+  no fixed length assumed.
+- **Partition.** The host computed from the token answered directly; no move (330) was seen.
+  The partition characters (the second character for a token that starts with `A`, otherwise
+  the second and third) are read as base62, so an `_` there is a refused link.
+- **Listing size and time.** One full listing is one response of roughly 2 MB. The first one
+  took tens of seconds; later ones were fast. Listings therefore get their own 60-second
+  timeout, and the fetch path never lists.
+- **Unchanged answer.** A listing sent with the `streamCtag` from the last full listing came
+  back with no photos and a body of a few hundred bytes. This is the "unchanged" poll above.
+- **Renditions.** Every photo had two: a small one and a large one, keyed by their long edge.
+  The 1920 rule picks the large one. A lookup for one guid returned an address for each, good
+  for about 20 minutes.
+- **Guids.** The set of `photoGuid` values was identical across two listings.
+- **Videos.** Videos are marked in the listing and are skipped. No other media type was seen.
+- **Unknown token.** A token that names no album was answered 404 with no body, at the
+  computed host. This is the stand-in revoke status in "Revoked links" above. A really
+  turned-off link has not been tested.
+- **Needs verification: decoded size differs from the listed size.** The one downloaded image
+  had no EXIF orientation tag, and its decoded pixel size did not equal the width and height
+  the listing gave for it. The cause is unknown (swapped or scaled). The row stores the
+  listed size; the display JPEG is rendered from the decoded image, so the listed size does
+  not shape what is shown. The post-deploy check looks at one portrait photo on a display.
 
 ### Where `Photo.id` is stored
 
@@ -259,8 +288,8 @@ ADR-0011's amendments. ADR-0012's body was not otherwise rewritten:
     `frameflow admin library accept-sync <slug>`, rather than delete history. The 50%
     threshold and the hold were confirmed by Nate on 2026-12-05.
 - **Deferred:**
-  - Legacy album identity: no longer deferred. See "Legacy provider `ss`" above (Draft until
-    the manual check, issue #157).
+  - Legacy album identity: no longer deferred. See "Legacy provider `ss`" above (Accepted,
+    issue #157).
   - Videos and Live Photos.
   - Renaming `content_hash` (known tech debt in the build plan).
   - Merging a family's history if it later moves between providers.

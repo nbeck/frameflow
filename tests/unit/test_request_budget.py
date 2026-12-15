@@ -11,16 +11,21 @@ from pathlib import Path
 import pytest
 
 import frameflow.api.dependencies as dependencies
-from conftest import FakeTransport, ck_image, ck_jpeg, ck_response
+from conftest import FakeTransport, ck_image, ck_jpeg, ck_response, ss_response
 from frameflow.config import ConfigurationError, Settings, validate_settings
 from frameflow.domain import Library, Photo, ReferenceSource, reference_photo_id
-from frameflow.providers import CloudKitProvider, ReferenceListing, ReferenceState
+from frameflow.providers import (
+    CloudKitProvider,
+    ReferenceListing,
+    ReferenceState,
+    SharedStreamsProvider,
+)
 from frameflow.security import LinkCipher
 from frameflow.services.reference_fetch import (
     ApplePause,
     FetchFailed,
     ReferenceFetcher,
-    cloudkit_provider_factory,
+    reference_provider_factory,
 )
 from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import LibraryRepository, initialize_database
@@ -30,6 +35,8 @@ pytestmark = pytest.mark.unit
 KEY_B64 = "S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="  # base64 of b"KEYSYNTH" * 4
 SECRET = "SYNTHLINKTOKEN0123456789"  # noqa: S105 - synthetic
 ASSET = "SYNTHASSET/0001+x"
+CK_TOKEN = "LINKTOKENSYNTH-0123456789abcdef"  # noqa: S105 - synthetic
+SS_TOKEN = "B0SYNTHETICTOKEN_SYNTH"  # noqa: S105 - synthetic
 
 
 class Clock:
@@ -42,6 +49,10 @@ class Clock:
 
 def budget(clock: Clock, per_library: int = 3, global_limit: int = 5) -> RequestBudget:
     return RequestBudget(per_library, global_limit, monotonic=clock)
+
+
+def _library(provider: str) -> Library:
+    return Library(id="lib-synth", name="Synthetic", provider=provider)
 
 
 # --- window and scopes -------------------------------------------------------------------
@@ -226,9 +237,28 @@ def test_provider_counts_listing_requests(fake_transport: FakeTransport) -> None
     assert b.usage("lib-synth").library_used == 3  # resolve + two pages
 
 
-def test_default_factory_counts_for_its_library(fake_transport: FakeTransport) -> None:
+def test_ss_provider_counts_each_api_call_and_download(fake_transport: FakeTransport) -> None:
     b = RequestBudget(100, 100)
-    provider = cloudkit_provider_factory(b)("lib-synth", "LINKTOKENSYNTH-0123456789abcdef")
+    fake_transport.add("POST", "/sharedstreams/webstream", ss_response("moved", status=330))
+    fake_transport.add("POST", "/sharedstreams/webstream", ss_response("listing_full"))
+    fake_transport.add("POST", "/sharedstreams/webasseturls", ss_response("asset_urls"))
+    fake_transport.add("GET", "/IMG_0001.JPG", ck_image(ck_jpeg((200, 30, 30))))
+    provider = SharedStreamsProvider(
+        "lib-synth", SS_TOKEN, transport=fake_transport, on_request=lambda: b.record("lib-synth")
+    )
+
+    provider.list_changes(ReferenceState())
+    assert b.usage("lib-synth").library_used == 2  # the moved answer + the listing
+
+    provider.fetch_rendition("SYNTH-GUID-0001", rendition_checksum="synth-sum-aaaa")
+
+    assert b.usage("lib-synth").library_used == 4  # + URL lookup + download
+    assert b.usage("other").library_used == 0
+
+
+def test_default_factory_counts_for_its_library() -> None:
+    b = RequestBudget(100, 100)
+    provider = reference_provider_factory(b)(_library("ck"), CK_TOKEN)
 
     assert isinstance(provider, CloudKitProvider)
     assert provider._on_request is not None
@@ -236,11 +266,23 @@ def test_default_factory_counts_for_its_library(fake_transport: FakeTransport) -
     assert b.usage("lib-synth").library_used == 1
 
 
-def test_default_factory_without_a_budget_counts_nothing() -> None:
-    provider = cloudkit_provider_factory()("lib-synth", "LINKTOKENSYNTH-0123456789abcdef")
+def test_default_factory_counts_for_an_ss_library() -> None:
+    b = RequestBudget(100, 100)
+    provider = reference_provider_factory(b)(_library("ss"), SS_TOKEN)
 
-    assert isinstance(provider, CloudKitProvider)
-    assert provider._on_request is None
+    assert isinstance(provider, SharedStreamsProvider)
+    assert provider._on_request is not None
+    provider._on_request()
+    assert b.usage("lib-synth").library_used == 1
+    assert b.usage("other").library_used == 0
+
+
+@pytest.mark.parametrize(("provider", "token"), [("ck", CK_TOKEN), ("ss", SS_TOKEN)])
+def test_default_factory_without_a_budget_counts_nothing(provider: str, token: str) -> None:
+    built = reference_provider_factory()(_library(provider), token)
+
+    assert built.provider == provider
+    assert built._on_request is None  # type: ignore[attr-defined]
 
 
 # --- fetcher -----------------------------------------------------------------------------
@@ -282,7 +324,7 @@ def _fetcher(
         LibraryRepository(connection),
         LinkCipher(base64.b64decode(KEY_B64)),
         ApplePause(Clock()),
-        provider_factory=lambda library_id, token: provider,
+        provider_factory=lambda library, token: provider,
         budget=b,
     )
 

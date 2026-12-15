@@ -1,6 +1,7 @@
 """Kill switch FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0 (RM7b): caches go, data stays, 503 on a display.
 
-Synthetic values only; no network and no Apple call.
+Every test runs once per reference provider (ck and ss). Synthetic values only; no network and
+no Apple call.
 """
 
 import base64
@@ -35,7 +36,7 @@ from frameflow.workers import reference_worker_decision
 pytestmark = pytest.mark.integration
 
 KEY_B64 = "S0VZU1lOVEhLRVlTWU5USEtFWVNZTlRIS0VZU1lOVEg="  # base64 of b"KEYSYNTH" * 4
-SECRET = "SYNTHLINKTOKEN0123456789"  # noqa: S105 - synthetic
+SECRETS = {"ck": "SYNTHLINKTOKEN0123456789", "ss": "B0SYNTHETICTOKEN_SYNTH"}  # synthetic
 
 
 def _settings(tmp_path: Path, cap: int) -> Settings:
@@ -53,10 +54,16 @@ class Env:
     tmp_path: Path
     cache: DisplayImageCache
     database: sqlite3.Connection
+    provider: str
+
+    @property
+    def photo_id(self) -> str:
+        return f"{self.provider}-aa11"
 
 
-@pytest.fixture
-def env(tmp_path: Path) -> Iterator[Env]:
+@pytest.fixture(params=["ck", "ss"])
+def env(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Env]:
+    provider: str = request.param
     database = initialize_database(tmp_path / "frameflow.db")
     cipher = LinkCipher(base64.b64decode(KEY_B64))
     repository = LibraryRepository(database)
@@ -64,26 +71,30 @@ def env(tmp_path: Path) -> Iterator[Env]:
         Library(
             id="family",
             name="Family",
-            provider="ck",
-            link_token_enc=cipher.encrypt("family", SECRET),
+            provider=provider,
+            link_token_enc=cipher.encrypt("family", SECRETS[provider]),
         ),
         10,
     )
     database.execute(
         "INSERT INTO photos (library_id, source_path, file_size, width, height, image_format,"
         " modified_at, content_hash, available, provider_asset_id)"
-        " VALUES ('family', NULL, 0, 0, 0, '', '', 'ck-aa11', 1, 'asset-1')"
+        " VALUES ('family', NULL, 0, 0, 0, '', '', ?, 1, 'asset-1')",
+        (f"{provider}-aa11",),
     )
-    database.execute("INSERT INTO photo_history (photo_id, client_name) VALUES ('ck-aa11', 'tv')")
+    database.execute(
+        "INSERT INTO photo_history (photo_id, client_name) VALUES (?, 'tv')",
+        (f"{provider}-aa11",),
+    )
     database.commit()
     cache = DisplayImageCache(tmp_path / "generated", 1920)
-    yield Env(tmp_path, cache, database)
+    yield Env(tmp_path, cache, database, provider)
     app.dependency_overrides.clear()
     database.close()
 
 
-def _cache_file(cache: DisplayImageCache, library_id: str) -> Path:
-    path = cache._directory / library_id / "aa" / "ck-aa11.jpg"
+def _cache_file(cache: DisplayImageCache, library_id: str, photo_id: str) -> Path:
+    path = cache._directory / library_id / "aa" / f"{photo_id}.jpg"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"synthetic")
     return path
@@ -97,8 +108,8 @@ def test_startup_removes_reference_caches_only_and_keeps_all_data(
     tmp_path, cache, database = env.tmp_path, env.cache, env.database
     monkeypatch.setattr(dependencies, "get_display_image_cache", lambda: cache)
     monkeypatch.setattr("frameflow.api.app.get_display_image_cache", lambda: cache)
-    family = _cache_file(cache, "family")
-    local = _cache_file(cache, "default")
+    family = _cache_file(cache, "family", env.photo_id)
+    local = _cache_file(cache, "default", env.photo_id)
     caplog.set_level(logging.INFO)
 
     _prepare_reference_caches(_settings(tmp_path, 0), database)
@@ -113,7 +124,7 @@ def test_startup_removes_reference_caches_only_and_keeps_all_data(
     assert database.execute("SELECT COUNT(*) FROM photo_history").fetchone()[0] == 1
     info = [r.getMessage() for r in caplog.records if "reference mode is off" in r.getMessage()]
     assert len(info) == 1 and "removed 1 reference cache folder" in info[0]
-    assert SECRET not in caplog.text
+    assert SECRETS[env.provider] not in caplog.text
 
 
 def test_no_fetcher_and_no_worker_with_the_kill_switch(

@@ -58,7 +58,7 @@ FrameFlow is a self-hosted photo delivery platform. It syncs photos from provide
 |---|---|
 | `api/` | FastAPI app, route handlers, dependency wiring |
 | `domain/` | Core dataclasses (`Photo`, `Album`, `Library`, `Client`, `DisplayEvent`) |
-| `providers/` | `FileProvider` protocol + `LocalFileProvider` adapter; `FileCandidate` model. `ReferenceProvider` protocol + `CloudKitProvider` (`ck`) and `SharedStreamsProvider` (`ss`, legacy shared albums; not wired into the provider factory yet) |
+| `providers/` | `FileProvider` protocol + `LocalFileProvider` adapter; `FileCandidate` model. `ReferenceProvider` protocol + `CloudKitProvider` (`ck`) and `SharedStreamsProvider` (`ss`, legacy shared albums), picked per library by `reference_provider_factory` in `services/reference_fetch.py` |
 | `scanning/` | `PhotoScanner` (orchestrates discovery) + `PhotoSynchronizer` (reconciles candidates into DB) |
 | `metadata/` | `MetadataExtractor` — reads EXIF/image info from `FileCandidate` |
 | `derivatives/` | `DisplayImageCache` (display JPEGs under `FRAMEFLOW_GENERATED_PATH`) + `DisplayFailures` (undecodable photos, shown in /status) |

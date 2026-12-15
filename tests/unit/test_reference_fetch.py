@@ -18,11 +18,13 @@ import frameflow.api.dependencies as dependencies
 from frameflow.config import Settings
 from frameflow.domain import Library, LocalSource, Photo, ReferenceSource, reference_photo_id
 from frameflow.providers import (
+    CloudKitProvider,
     LinkRevoked,
     ProviderUnavailable,
     ReferenceListing,
     ReferenceState,
     RenditionGone,
+    SharedStreamsProvider,
     Throttled,
     TokenExpired,
 )
@@ -33,6 +35,7 @@ from frameflow.services.reference_fetch import (
     FetchFailed,
     ReferenceFetcher,
     get_apple_pause,
+    reference_provider_factory,
 )
 from frameflow.storage import LibraryRepository, initialize_database
 
@@ -80,7 +83,7 @@ class Factory:
     provider: FakeProvider = field(default_factory=FakeProvider)
     tokens: list[str] = field(default_factory=list)
 
-    def __call__(self, library_id: str, token: str) -> FakeProvider:
+    def __call__(self, library: Library, token: str) -> FakeProvider:
         self.tokens.append(token)
         return self.provider
 
@@ -237,6 +240,27 @@ def test_prepare_fails_when_the_link_cannot_be_decrypted(world: World) -> None:
 
     assert caught.value.outcome == "link_key"
     assert world.factory.tokens == []
+
+
+def test_prepare_fails_with_a_fixed_word_when_the_factory_refuses_the_library(
+    world: World,
+) -> None:
+    def refuse(library: Library, token: str) -> FakeProvider:
+        raise ValueError(f"unknown reference provider for {token}")
+
+    fetcher = ReferenceFetcher(
+        LibraryRepository(world.connection), world.cipher, world.pause, provider_factory=refuse
+    )
+
+    with pytest.raises(FetchFailed) as caught:
+        fetcher.prepare(_photo())
+
+    error = caught.value
+    assert error.outcome == "provider"
+    assert error.record
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    assert SECRET not in f"{error} {error!r} {error.args} {vars(error)}"
 
 
 def test_prepare_and_fetch_make_no_call_while_paused(world: World) -> None:
@@ -423,3 +447,75 @@ def test_fetcher_is_wired_only_when_reference_sync_is_on_and_a_key_is_set(
     assert (dependencies.get_prefetcher() is not None) is wired  # no fetcher, no prefetch
     if fetcher is not None:
         assert fetcher.pause is get_apple_pause()
+
+
+# --- provider factory dispatch (issue #157) ----------------------------------------------
+
+SS_TOKEN = "B0SYNTHETICTOKEN_SYNTH"  # noqa: S105 - synthetic; partition characters "0S"
+SS_COMPUTED_HOST = "p28-sharedstreams.icloud.com"
+SS_STORED_HOST = "p42-sharedstreams.icloud.com"
+
+
+def _row(provider: str, provider_state: str | None = None) -> Library:
+    return Library(
+        id="lib-synth", name="Synthetic", provider=provider, provider_state=provider_state
+    )
+
+
+def test_factory_builds_a_cloudkit_provider_for_a_ck_library() -> None:
+    provider = reference_provider_factory()(_row("ck"), SECRET)
+
+    assert isinstance(provider, CloudKitProvider)
+    assert provider.library_id == "lib-synth"
+
+
+def test_factory_builds_a_sharedstreams_provider_with_the_stored_host() -> None:
+    state = ReferenceState(
+        partition_host=SS_STORED_HOST,
+        sync_token="SYNTH-CTAG-0001",  # noqa: S106 - synthetic
+    ).to_json()
+
+    provider = reference_provider_factory()(_row("ss", state), SS_TOKEN)
+
+    assert isinstance(provider, SharedStreamsProvider)
+    assert provider.library_id == "lib-synth"
+    assert provider._host == SS_STORED_HOST
+
+
+@pytest.mark.parametrize(
+    "provider_state",
+    [
+        None,
+        "",
+        "{}",
+        "not json",
+        "[]",
+        '"text"',
+        '{"partition_host": 42}',
+        '{"partition_host": "synthetic.example"}',
+        '{"partition_host": "p42-sharedstreams.icloud.com.synthetic.example"}',
+        '{"partition_host": "p42-sharedstreams.icloud.com/x"}',
+    ],
+)
+def test_factory_falls_back_to_the_computed_host_for_bad_state(provider_state: str | None) -> None:
+    provider = reference_provider_factory()(_row("ss", provider_state), SS_TOKEN)
+
+    assert isinstance(provider, SharedStreamsProvider)
+    assert provider._host == SS_COMPUTED_HOST
+
+
+@pytest.mark.parametrize("provider", ["local", "xx", ""])
+def test_factory_refuses_an_unknown_provider_with_fixed_text(provider: str) -> None:
+    with pytest.raises(ValueError, match=r"^unknown reference provider$") as raised:
+        reference_provider_factory()(_row(provider), SECRET)
+
+    assert SECRET not in str(raised.value) + repr(raised.value)
+
+
+def test_factory_error_for_a_token_that_fits_no_rule_names_no_token() -> None:
+    bad = "9NOTALEGACYTOKENSYNTH"
+
+    with pytest.raises(ValueError) as raised:
+        reference_provider_factory()(_row("ss"), bad)
+
+    assert bad not in str(raised.value) + repr(raised.value)

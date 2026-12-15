@@ -127,8 +127,11 @@ secret: anyone holding it can see the album. FrameFlow stores only the link's to
 encrypted with AES-256-GCM under `FRAMEFLOW_LINK_KEY`, bound to the library ID. The link and
 the key never appear in logs, `/status`, `/config` or command output.
 
-**Unverified:** the accepted link shape, `https://photos.icloud.com/shared/album/<token>`,
-comes from spike code, not from Apple documentation.
+Two link shapes are accepted. Neither comes from Apple documentation:
+
+- `https://photos.icloud.com/shared/album/<token>` (**Unverified:** from spike code).
+- `https://www.icloud.com/sharedalbum/#<token>`, the older "legacy" shape (**Verified** on
+  one real album, 2026-12-15: the token is everything after the `#`, and may hold one `_`).
 
 ### Generate and store the key
 
@@ -178,10 +181,23 @@ without a terminal: `pbpaste | docker compose exec -T frameflow frameflow admin 
 displays in one transaction, then its display cache. The `default` library cannot be added,
 changed or removed. `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps how many reference
 libraries exist. `library list` PHOTOS counts the photos a display can show, matching
-`/status`; `remove` counts every stored row. An older iCloud "Public Website" link
-(`www.icloud.com/sharedalbum/…`) is refused. Older albums keep that link format until the owner chooses Upgrade Album in
-Photos, which replaces the album with one that has a supported link (steps in the
-[album owner notice](album-owner-notice.md#your-link)).
+`/status`; `remove` counts every stored row.
+
+`library add` accepts a current link (`https://photos.icloud.com/shared/album/…`, provider
+`ck`) and an older "legacy" link (`https://www.icloud.com/sharedalbum/#…`, provider `ss`). The
+link parser is strict, and its errors are fixed text that never repeats what was typed:
+
+- HTTPS only, on `photos.icloud.com`, `www.icloud.com` or `icloud.com`, with no port, user
+  name or query.
+- A legacy link must have the path `/sharedalbum/` and the whole album code after the `#`.
+  A link with a language in the path, a `;` after the code, or a cut-off code is refused. A
+  legacy-looking link with a bad code gets its own message, asking for the full link again.
+- A link on the command line is refused before anything else runs, in either form: a link
+  goes to the hidden prompt or stdin only.
+- `set-link` refuses a link of the other form; a library keeps its provider.
+
+For what differs for a legacy album (poll cost, revoke detection), see the
+[reference mode runbook](reference-mode.md#legacy-shared-albums).
 
 Displays of a reference library live in the displays table, which stores only the SHA-256 of
 each token. Displays of the `default` library stay in `FRAMEFLOW_DISPLAY_TOKENS`; a display ID

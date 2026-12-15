@@ -16,13 +16,21 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 - `Library` domain model (replaces the unused placeholder) with the library ID rule
   `^[a-z0-9-]{1,32}$`, and `LibraryRepository` (get, list, add, delete; the default library
   cannot be deleted).
+- Legacy shared albums (issue #157, ADR-0013 "Legacy provider `ss`"). `library add` now
+  accepts an older `https://www.icloud.com/sharedalbum/#…` link and stores the library with
+  provider `ss`; the owner no longer has to upgrade the album. An unchanged album costs one
+  small request per poll; a changed album, and every album once a day, is listed in full.
+  Videos are skipped. A library keeps its provider: `set-link` refuses a link of the other
+  form. No schema change.
+
+### Changed
+
+- An older `www.icloud.com/sharedalbum` link is no longer refused with an Upgrade Album
+  message. A legacy link whose album code is missing or not valid gets one fixed message
+  asking for the full link again. The album owner notice and security guide match.
 
 ### Fixed
 
-- The error for an older `www.icloud.com/sharedalbum` link no longer tells the owner to copy a
-  fresh link (older albums keep the legacy format until upgraded). It now tells the owner to
-  choose Upgrade Album in Photos and send the upgraded album's link; the album owner notice and
-  security guide match.
 - Reference sync now removes a photo that was removed from a shared album. Apple keeps the
   removed photo's records in the listing with `isDeleted` or `isExpunged` set to 1; FrameFlow
   treated them as present. Flagged records now count as removed, in listings, lookups and

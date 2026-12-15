@@ -454,8 +454,8 @@ Decisions for the split (Nate, 2026-12-06):
 ## SS: Legacy shared albums (`ss` provider)
 
 Issue #157. Lets a family use a legacy "Public Website" shared album link without upgrading
-the album. Identity and the revoke rule are in ADR-0013, "Legacy provider `ss`" (Draft until
-the manual check).
+the album. Identity, the revoke rule and the manual check results are in ADR-0013, "Legacy
+provider `ss`" (Accepted).
 
 **Scope**
 

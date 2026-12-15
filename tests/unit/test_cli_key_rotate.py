@@ -26,6 +26,8 @@ TOKENS = {
     "joneses": "TOKENSYNTHTWO0123456789abc",
     "lees": "TOKENSYNTHTHREE012345678abc",
 }
+PROVIDERS = {"smiths": "ck", "joneses": "ck", "lees": "ss"}  # one legacy shared album row
+SS_STATE = '{"partition_host": "p42-sharedstreams.icloud.com", "sync_token": "SYNTH-CTAG-0001"}'
 SECRET_MARKERS = (OLD_B64, NEW_B64, "OLDKEYSY", "NEWKEYSY", "TOKENSYNTH")
 
 
@@ -63,9 +65,16 @@ def _seed(db: Path, version: int = 1, tokens: dict[str, str] = TOKENS) -> None:
     cipher = LinkCipher(OLD_KEY, version)
     for slug, token in tokens.items():
         repository.add_reference(
-            Library(id=slug, name=slug, provider="ck", link_token_enc=cipher.encrypt(slug, token)),
+            Library(
+                id=slug,
+                name=slug,
+                provider=PROVIDERS.get(slug, "ck"),
+                link_token_enc=cipher.encrypt(slug, token),
+            ),
             limit=10,
         )
+    connection.execute("UPDATE libraries SET provider_state = ? WHERE provider = 'ss'", (SS_STATE,))
+    connection.commit()
     connection.close()
 
 
@@ -121,6 +130,27 @@ def test_rotation_reencrypts_every_library_under_the_new_key(cli: Cli, env: Env)
         with pytest.raises(Exception, match="key version 2"):
             LinkCipher(OLD_KEY).decrypt(slug, blob)  # the old key is no longer needed
     _assert_clean(result.text)
+
+
+def test_rotation_keeps_each_provider_and_its_state(cli: Cli, env: Env) -> None:
+    def rows() -> list[tuple[str, str, str | None]]:
+        connection = open_existing(env.db)
+        try:
+            return [
+                (str(row[0]), str(row[1]), row[2])
+                for row in connection.execute(
+                    "SELECT id, provider, provider_state FROM libraries ORDER BY id"
+                )
+            ]
+        finally:
+            connection.close()
+
+    before = rows()
+
+    assert cli("key", "rotate").code == 0
+
+    assert rows() == before
+    assert ("lees", "ss", SS_STATE) in before
 
 
 def test_server_cipher_reads_rotated_links_with_only_the_new_key(cli: Cli, env: Env) -> None:

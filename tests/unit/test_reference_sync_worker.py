@@ -97,7 +97,8 @@ class Factory:
     calls: list[tuple[str, str]] = field(default_factory=list)
     raise_on: dict[str, Exception] = field(default_factory=dict)
 
-    def __call__(self, library_id: str, token: str) -> FakeProvider:
+    def __call__(self, library: Library, token: str) -> FakeProvider:
+        library_id = library.id
         self.calls.append((library_id, token))
         if library_id in self.raise_on:
             raise self.raise_on[library_id]
@@ -747,9 +748,9 @@ def test_stop_ends_a_round_of_due_polls(world: World) -> None:
         schedule.next_due = world.clock.t
     real_factory = world.factory
 
-    def stopping_factory(library_id: str, token: str) -> FakeProvider:
+    def stopping_factory(library: Library, token: str) -> FakeProvider:
         worker._stop_event.set()
-        return real_factory(library_id, token)
+        return real_factory(library, token)
 
     worker._provider_factory = stopping_factory
     worker.tick(world.connection)

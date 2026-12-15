@@ -1,8 +1,15 @@
 """Parsing of iCloud shared album links (ADR-0014). Pure string checks, no network.
 
-Accepted shape: https://photos.icloud.com/shared/album/<TOKEN>, with an optional trailing
-slash and an ignored fragment. Unverified: the shape comes from the spike-2 client's parsing
-code, not from a second real link. Errors never quote the input.
+Two shapes are accepted:
+
+- "ck": https://photos.icloud.com/shared/album/<TOKEN>, with an optional trailing slash and
+  an ignored fragment. Unverified: the shape comes from the spike-2 client's parsing code,
+  not from a second real link.
+- "ss" (legacy "Public Website" albums, ADR-0013): https://www.icloud.com/sharedalbum/#<TOKEN>
+  or the same on icloud.com, with or without the trailing slash. The token is the whole
+  fragment. Verified on one real link.
+
+Errors never quote the input.
 """
 
 from __future__ import annotations
@@ -13,19 +20,17 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from frameflow.providers.cloudkit import host_allowed
+from frameflow.providers.sharedstreams import computed_partition_host
 
 MAX_LINK_LENGTH = 2048
 SHARE_HOST = "photos.icloud.com"
 _PATH = re.compile(r"/shared/album/([A-Za-z0-9_-]{8,128})/?")
-_LEGACY_HOSTS = frozenset({"www.icloud.com", "icloud.com", "share.icloud.com"})
-_LEGACY_PATH = re.compile(r"/(sharedalbum|sharedstreams)(/|$)", re.IGNORECASE)
+_LEGACY_HOSTS = frozenset({"www.icloud.com", "icloud.com"})
+_LEGACY_PATHS = frozenset({"/sharedalbum", "/sharedalbum/"})
 _UNSUPPORTED = "not a supported iCloud shared album link"
-_LEGACY = (
-    'this is an older iCloud "Public Website" album link; FrameFlow needs a link that starts '
-    "https://photos.icloud.com/shared/album/. Older albums keep this kind of link until they are "
-    "upgraded. Ask the album owner to open the album in Photos and choose Upgrade Album (Photos "
-    "makes the upgraded album and removes the old one), then copy the upgraded album's link and "
-    "send it"
+_LEGACY_MALFORMED = (
+    "This looks like an older iCloud shared album link, but the album code after # is missing "
+    "or not valid. Copy the full link again."
 )
 
 
@@ -37,7 +42,7 @@ class LinkFormatError(ValueError):
 class ShareLink:
     """A parsed shared album link. Only the bare token is kept."""
 
-    provider: Literal["ck"]
+    provider: Literal["ck", "ss"]
     token: str = field(repr=False)
 
     def __str__(self) -> str:
@@ -58,8 +63,6 @@ def parse_share_link(text: str) -> ShareLink:
     except ValueError:
         raise LinkFormatError(_UNSUPPORTED) from None
     host = (parts.hostname or "").lower()
-    if host in _LEGACY_HOSTS and _LEGACY_PATH.search(parts.path):
-        raise LinkFormatError(_LEGACY)
     if (
         parts.scheme != "https"
         or port is not None
@@ -67,9 +70,15 @@ def parse_share_link(text: str) -> ShareLink:
         or parts.password is not None
         or parts.query
         or "?" in link
-        or host != SHARE_HOST
-        or not host_allowed(link, (".icloud.com",))
     ):
+        raise LinkFormatError(_UNSUPPORTED)
+    if host in _LEGACY_HOSTS and parts.path in _LEGACY_PATHS:
+        # The token is the whole fragment. computed_partition_host holds the one token rule
+        # (shape, and base62 partition characters), so a stored token always builds a provider.
+        if computed_partition_host(parts.fragment) is None:
+            raise LinkFormatError(_LEGACY_MALFORMED)
+        return ShareLink(provider="ss", token=parts.fragment)
+    if host != SHARE_HOST or not host_allowed(link, (".icloud.com",)):
         raise LinkFormatError(_UNSUPPORTED)
     match = _PATH.fullmatch(parts.path)
     if match is None:

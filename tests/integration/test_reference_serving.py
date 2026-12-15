@@ -136,7 +136,7 @@ class World:
             LibraryRepository(self.connection),
             self.cipher,
             self.pause,
-            provider_factory=lambda library_id, token: self.provider,
+            provider_factory=lambda library, token: self.provider,
             timeout=timeout,
         )
         self.fetchers.append(fetcher)
@@ -399,7 +399,7 @@ def test_request_throttle_pauses_the_sync_worker(world: World) -> None:
         world.cache,
         3600.0,
         ReferenceSyncState(),
-        provider_factory=lambda library_id, token: world.provider,
+        provider_factory=lambda library, token: world.provider,
         pause=world.pause,
         monotonic=world.clock,
     )
@@ -425,7 +425,7 @@ def test_worker_throttle_pauses_request_fetches(world: World) -> None:
         world.cache,
         3600.0,
         ReferenceSyncState(),
-        provider_factory=lambda library_id, token: world.provider,
+        provider_factory=lambda library, token: world.provider,
         pause=world.pause,
         monotonic=world.clock,
     )
@@ -492,7 +492,7 @@ def test_link_that_cannot_be_decrypted_fails_without_a_provider_call(world: Worl
         LibraryRepository(world.connection),
         LinkCipher(b"OTHERKEY" * 4),
         world.pause,
-        provider_factory=lambda library_id, token: world.provider,
+        provider_factory=lambda library, token: world.provider,
     )
     world.fetchers.append(fetcher)
 
@@ -802,7 +802,7 @@ def _budgeted(world: World, budget: RequestBudget) -> PhotoService:
         LibraryRepository(world.connection),
         world.cipher,
         world.pause,
-        provider_factory=lambda library_id, token: world.provider,
+        provider_factory=lambda library, token: world.provider,
         budget=budget,
     )
     world.fetchers.append(fetcher)
