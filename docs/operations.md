@@ -223,8 +223,10 @@ container (`docker compose up -d --force-recreate`), then check the startup line
 `docker compose logs frameflow`.
 
 **What it calls.** For each library, once per interval: the provider's shared-album
-listing (for iCloud, Apple's CloudKit web service at `ckdatabasews.icloud.com` and the
-partition host it names). It never downloads photos; display images are fetched on demand.
+listing. For a `ck` library that is Apple's CloudKit web service at
+`ckdatabasews.icloud.com` and the partition host it names. For an `ss` (legacy album)
+library it is one `pNN-sharedstreams.icloud.com` host, worked out from the link and updated
+if Apple moves the album. It never downloads photos; display images are fetched on demand.
 The link is decrypted for that poll only and is never logged.
 
 **How it schedules.**

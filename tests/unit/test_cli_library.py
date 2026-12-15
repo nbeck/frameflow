@@ -27,6 +27,15 @@ TOKEN = "LINKTOKENSYNTH0123456789abcd"  # noqa: S105 - synthetic
 LINK = f"https://photos.icloud.com/shared/album/{TOKEN}"
 NEW_TOKEN = "LINKTOKENSYNTHnew0123456789"  # noqa: S105 - synthetic
 NEW_LINK = f"https://photos.icloud.com/shared/album/{NEW_TOKEN}"
+# A legacy shared album link: the token is the whole fragment, long, with an underscore.
+SS_TOKEN = "B0" + "LINKTOKENSYNTH" * 4 + "_" + "LINKTOKENSYNTH"
+SS_LINK = f"https://www.icloud.com/sharedalbum/#{SS_TOKEN}"
+NEW_SS_TOKEN = "A1" + "LINKTOKENSYNTH" * 3 + "_new"
+NEW_SS_LINK = f"https://icloud.com/sharedalbum/#{NEW_SS_TOKEN}"
+LEGACY_MESSAGE = (
+    "This looks like an older iCloud shared album link, but the album code after # is missing "
+    "or not valid. Copy the full link again."
+)
 SECRET_MARKERS = ("LINKTOKENSYNTH", KEY_B64, "KEYSYNTH")
 
 
@@ -133,6 +142,26 @@ def test_add_stores_encrypted_bare_token(cli: Cli, env: Env) -> None:
     _assert_no_secrets(result.text)
 
 
+@pytest.mark.parametrize("link", [SS_LINK, SS_LINK.replace("/#", "#"), f"  {SS_LINK}\n"])
+def test_add_legacy_link_stores_provider_ss(cli: Cli, env: Env, link: str) -> None:
+    result = cli("library", "add", "streams", "--name", "Streams", stdin=link)
+
+    assert result.code == 0, result.err
+    assert result.out == "added library streams (ss): link: set, last synced never, status ok\n"
+    assert result.err == ""
+    connection, repository = _repository(env)
+    try:
+        library = repository.get("streams")
+    finally:
+        connection.close()
+    assert library is not None
+    assert library.provider == "ss"
+    assert library.link_token_enc is not None
+    assert SS_TOKEN not in library.link_token_enc
+    assert LinkCipher(KEY).decrypt("streams", library.link_token_enc) == SS_TOKEN
+    _assert_no_secrets(result.text)
+
+
 def test_add_reads_a_hidden_prompt_on_a_terminal(
     cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -161,6 +190,13 @@ def test_add_reads_a_hidden_prompt_on_a_terminal(
         ("library", "set-link", LINK),
         ("library", "add", "smiths", "--name", "photos.ICLOUD.com/x"),
         ("library", "add", "smiths", "--name", "#B0SYNTHETIC1"),
+        ("library", "add", "smiths", "--name", SS_LINK),
+        ("library", "add", SS_LINK, "--name", "Smiths"),
+        ("library", "add", "smiths", "--name", f"#{SS_TOKEN}"),
+        ("library", "add", "smiths", f"--name=#{SS_TOKEN}"),
+        ("library", "add", "smiths", "--name", "#A1_SYNTHTOKEN0123"),
+        ("library", "set-link", "smiths", f"#{SS_TOKEN}"),
+        ("library", "set-link", "smiths", "icloud.com/sharedalbum"),
         (LINK,),
     ],
 )
@@ -172,6 +208,7 @@ def test_link_on_argv_is_refused_without_echo(cli: Cli, env: Env, argv: tuple[st
     assert result.err == "error: links are read from stdin, never from the command line\n"
     assert result.stdin.read_count == 0
     assert _stored_blob(env, "smiths") is None
+    _assert_no_secrets(result.text)
 
 
 @pytest.mark.parametrize("slug", ["Smiths", "..", "a/b", "a" * 33, "a_b", "smiths!"])
@@ -211,7 +248,16 @@ def test_invalid_name_refused(cli: Cli, name: str) -> None:
         ("\n  \n", "no link given"),
         ("x" * 5000, "expected one link on stdin"),
         (f"{LINK}\n{NEW_LINK}\n", "expected one link on stdin"),
-        ("https://www.icloud.com/sharedalbum/#B0LINKTOKENSYNTH", "Public Website"),
+        ("https://www.icloud.com/sharedalbum/", LEGACY_MESSAGE),
+        ("https://www.icloud.com/sharedalbum/#", LEGACY_MESSAGE),
+        ("https://www.icloud.com/sharedalbum/#B0SYNTH", LEGACY_MESSAGE),
+        (f"{SS_LINK};LINKTOKENSYNTH", LEGACY_MESSAGE),
+        (f"{SS_LINK}/LINKTOKENSYNTH", LEGACY_MESSAGE),
+        (SS_LINK.replace("https://", "http://"), "not a supported"),
+        (SS_LINK.replace("/sharedalbum/", "/sharedstreams/"), "not a supported"),
+        (SS_LINK.replace("/sharedalbum/", "/en-us/sharedalbum/"), "not a supported"),
+        (SS_LINK.replace("www.icloud.com", "share.icloud.com"), "not a supported"),
+        (SS_LINK.replace("/#", "/?x=1#"), "not a supported"),
     ],
 )
 def test_malformed_link_refused(cli: Cli, env: Env, stdin: str, message: str) -> None:
@@ -219,6 +265,7 @@ def test_malformed_link_refused(cli: Cli, env: Env, stdin: str, message: str) ->
 
     assert result.code == 2
     assert message in result.err
+    assert "Upgrade Album" not in result.err
     assert result.out == ""
     _assert_no_secrets(result.text)
     assert _stored_blob(env, "smiths") is None
@@ -484,6 +531,42 @@ def test_set_link_provider_mismatch_refused(cli: Cli, env: Env) -> None:
     assert result.code == 1
     assert "that link is for provider ck; library 'streams' is ss" in result.err
     assert _stored_blob(env, "streams") == "AQ==synthetic"
+
+
+def test_set_link_legacy_link_on_a_ck_library_refused(cli: Cli, env: Env) -> None:
+    _add_smiths(cli)
+    before = _stored_blob(env, "smiths")
+
+    result = cli("library", "set-link", "smiths", stdin=SS_LINK)
+
+    assert result.code == 1
+    assert result.err == "error: that link is for provider ss; library 'smiths' is ck\n"
+    assert _stored_blob(env, "smiths") == before
+    _assert_no_secrets(result.text)
+
+
+def test_set_link_ck_link_on_an_ss_library_refused(cli: Cli, env: Env) -> None:
+    assert cli("library", "add", "streams", "--name", "Streams", stdin=SS_LINK).code == 0
+    before = _stored_blob(env, "streams")
+
+    result = cli("library", "set-link", "streams", stdin=LINK)
+
+    assert result.code == 1
+    assert result.err == "error: that link is for provider ck; library 'streams' is ss\n"
+    assert _stored_blob(env, "streams") == before
+    _assert_no_secrets(result.text)
+
+
+def test_set_link_replaces_a_legacy_link_with_another(cli: Cli, env: Env) -> None:
+    assert cli("library", "add", "streams", "--name", "Streams", stdin=SS_LINK).code == 0
+
+    result = cli("library", "set-link", "streams", stdin=NEW_SS_LINK)
+
+    assert result.code == 0, result.err
+    blob = _stored_blob(env, "streams")
+    assert blob is not None
+    assert LinkCipher(KEY).decrypt("streams", blob) == NEW_SS_TOKEN
+    _assert_no_secrets(result.text)
 
 
 # accept-sync

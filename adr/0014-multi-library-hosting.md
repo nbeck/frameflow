@@ -41,7 +41,8 @@ Nate's decisions (2026-12-05):
 - **Serving.** FrameFlow serves from that cache and fetches from Apple on a miss. It never
   302-redirects to Apple.
 - **First provider: OS 27 share links (CloudKit).** Legacy "Public Website" albums fit the
-  provider interface but are built later.
+  provider interface and were added later as provider `ss` (ADR-0013, "Legacy provider
+  `ss`", issue #157).
 - **Beck Family stays on the local folder.**
 - **Setup is operator-only in v1.** Nate adds families, links and displays.
 
@@ -61,7 +62,7 @@ A new `libraries` table holds one row per library:
 |---|---|
 | `id` | Short operator-chosen slug, `^[a-z0-9-]{1,32}$`, for example `smiths`. It is also used in cache paths. |
 | `name` | Display name for the operator. |
-| `provider` | `local` or `ck`. `ss` is reserved for legacy albums. |
+| `provider` | `local`, `ck`, or `ss` for legacy albums (ADR-0013, "Legacy provider `ss`"). |
 | `link_token_enc` | Encrypted album link token. `NULL` for `local`. |
 | `provider_state` | JSON: zone ID, partition host, sync token. No secrets. |
 | `status` | `ok`, `degraded`, `revoked` or `throttled`. |
@@ -255,8 +256,8 @@ owner notice says it.
 - **Videos and the video part of Live Photos.** Sync skips them, and they are counted in
   `/status`. A Live Photo's still image is shown as a normal photo. iPhones take Live Photos
   by default, so skipping them would drop most of an album (decided by Nate, 2026-12-06).
-- **Legacy "Public Website" albums.** The provider interface allows them; no adapter is
-  built yet.
+- **Legacy "Public Website" albums.** No longer out of scope: provider `ss` reads them
+  (ADR-0013, "Legacy provider `ss`", issue #157).
 - **Per-family admin.** No logins, no self-service, no family-facing UI.
 - **Paid tiers, public signup, billing.**
 - **Moving Beck Family off the local folder.**

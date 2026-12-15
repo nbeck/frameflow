@@ -269,7 +269,7 @@ def test_reference_poll_and_local_sync_leave_each_other_alone(tmp_path: Path) ->
             DisplayImageCache(tmp_path / "generated", 1920),
             3600,
             state,
-            provider_factory=lambda library_id, token: _Provider(),  # type: ignore[arg-type,return-value]
+            provider_factory=lambda library, token: _Provider(),  # type: ignore[arg-type,return-value]
             monotonic=lambda: clock[0],
         )
         worker_connection = initialize_database(db_path)

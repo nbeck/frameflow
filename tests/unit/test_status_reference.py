@@ -24,6 +24,7 @@ from frameflow.api.dependencies import (
 from frameflow.config import Settings
 from frameflow.derivatives import DisplayFailures, DisplayImageCache
 from frameflow.domain import Library, Photo, ReferenceSource
+from frameflow.providers import ReferenceState
 from frameflow.security import LinkCipher
 from frameflow.services.reference_fetch import ApplePause, get_apple_pause
 from frameflow.services.request_budget import RequestBudget
@@ -37,6 +38,9 @@ LINK_TOKEN = "SYNTHLINKTOKEN0123456789"  # noqa: S105 - synthetic
 ANON_TOKEN = "SYNTHANONTOKEN9876543210"  # noqa: S105 - synthetic
 ASSET_ID = "SYNTHASSETID-0001"
 ADMIN_TOKEN = "SYNTHADMINTOKEN-not-real"  # noqa: S105 - synthetic
+SS_TOKEN = "B0SYNTHETICTOKEN_SYNTH"  # noqa: S105 - synthetic legacy shared album token
+SS_HOST = "p42-sharedstreams.icloud.com"
+SS_CTAG = "SYNTH-CTAG-0001"
 
 
 class _Photos:
@@ -66,6 +70,20 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         10,
     )
     repository.set_status("smiths", "degraded", "link_revoked")
+    repository.add_reference(
+        Library(
+            id="streams",
+            name="Streams",
+            provider="ss",
+            link_token_enc=cipher.encrypt("streams", SS_TOKEN),
+        ),
+        10,
+    )
+    connection.execute(
+        "UPDATE libraries SET provider_state = ? WHERE id = 'streams'",
+        (ReferenceState(partition_host=SS_HOST, sync_token=SS_CTAG).to_json(),),
+    )
+    connection.commit()
 
     cache = DisplayImageCache(tmp_path / "generated", max_edge=1920)
     for index, size in ((1, 100), (2, 250)):
@@ -123,6 +141,20 @@ def test_reference_library_reports_status_budget_pause_and_cache(client: TestCli
     }
 
 
+def test_legacy_shared_album_library_reports_the_same_reference_fields(
+    client: TestClient,
+) -> None:
+    libraries = _libraries(client)
+    streams = libraries["streams"]
+
+    assert (streams["provider"], streams["status"]) == ("ss", "ok")
+    reference, ck_reference = streams["reference"], libraries["smiths"]["reference"]
+    assert isinstance(reference, dict) and isinstance(ck_reference, dict)
+    assert reference.keys() == ck_reference.keys()
+    assert (reference["budget_library_used"], reference["budget_global_used"]) == (0, 8)
+    assert (reference["cache_bytes"], reference["cache_files"]) == (0, 0)
+
+
 def test_default_library_has_no_reference_fields(client: TestClient) -> None:
     default = _libraries(client)["default"]
 
@@ -155,6 +187,10 @@ def test_response_holds_no_link_token_key_anon_token_or_asset_id(client: TestCli
         ANON_TOKEN,
         ASSET_ID,
         ADMIN_TOKEN,
+        SS_TOKEN,
+        SS_HOST,
+        SS_CTAG,
+        "sharedstreams",
         "https://",
         "link_token",
         "provider_state",

@@ -20,14 +20,15 @@ It never stores your original photos, your file names, or where a photo was take
 
 ## Your link
 
-Send a link that starts https://photos.icloud.com/shared/album/. Albums made a while ago
-may still give an older link that starts https://www.icloud.com/sharedalbum/, even when you copy
-it again. FrameFlow can't read those yet. If yours does, upgrade the album first:
+Copy the album's link in Photos and send it to Nate. Both kinds of link work:
 
-1. Open the album in Photos and choose Upgrade Album. Photos makes the upgraded album, adds
-   everyone who followed the old one, and removes the old one.
-2. Copy the upgraded album's link. Check that it starts https://photos.icloud.com/shared/album/,
-   then send it to Nate.
+- a link that starts https://photos.icloud.com/shared/album/, and
+- an older link that starts https://www.icloud.com/sharedalbum/. Albums made a while ago
+  give this kind. You do not need to upgrade the album.
+
+Send the whole link, to the last character. An older link has a long code after a # sign,
+and it does not work if any of that is cut off. For an older album, Public Website must be
+turned on in the album's settings; that is what makes the link work.
 
 Your share link is stored encrypted. It is never shown on any screen and never written to a
 log.
@@ -41,6 +42,10 @@ Either:
 
 Either way, the copies on Nate's server are deleted within 2 hours of the link going off.
 When Nate removes your album, they are deleted at once.
+
+If you sent an older link (it starts https://www.icloud.com/sharedalbum/), please also tell
+Nate when you turn sharing off. FrameFlow may not notice by itself that an older link has
+stopped, so Nate removes the album to be sure.
 
 ## What to expect
 

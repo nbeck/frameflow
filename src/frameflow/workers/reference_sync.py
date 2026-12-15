@@ -21,10 +21,13 @@ from frameflow.config import Settings, link_key
 from frameflow.derivatives import DisplayImageCache
 from frameflow.domain import Library
 from frameflow.infrastructure.logging import get_logger, redact_secrets
-from frameflow.providers import ReferenceProvider
 from frameflow.security import LinkCipher, LinkCryptoError
 from frameflow.services import ReferenceSynchronizer, ReferenceSyncOutcome, ReferenceSyncResult
-from frameflow.services.reference_fetch import ApplePause, cloudkit_provider_factory
+from frameflow.services.reference_fetch import (
+    ApplePause,
+    ProviderFactory,
+    reference_provider_factory,
+)
 from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import BUSY_TIMEOUT_SECONDS, LibraryRepository, open_existing
 
@@ -46,8 +49,6 @@ REVOKE_CONFIRM_SECONDS = 15 * 60.0
 REVOKED_STATUS = "revoked"
 LINK_KEY_DETAIL = "link_key"
 FAILED_DETAIL = "error"
-
-ProviderFactory = Callable[[str, str], ReferenceProvider]
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ class ReferenceSyncWorker:
         self._state = state
         self._budget = budget
         self._provider_factory = (
-            provider_factory if provider_factory is not None else cloudkit_provider_factory(budget)
+            provider_factory if provider_factory is not None else reference_provider_factory(budget)
         )
         self._rng = rng or random.Random()  # noqa: S311 - scheduling jitter, not crypto
         self._monotonic = monotonic
@@ -215,7 +216,12 @@ class ReferenceSyncWorker:
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Signal the worker to stop and wait for it (a poll in flight finishes first)."""
+        """Signal the worker to stop and wait up to timeout seconds for its thread.
+
+        A poll in flight is not interrupted. One that ends within the timeout finishes
+        first. A longer one (a legacy album listing may take up to 60 s) is left behind: it
+        finishes on its own, or dies with the daemon thread when the process exits.
+        """
 
         self._stop_event.set()
         if self._thread is not None:
@@ -399,7 +405,7 @@ class ReferenceSyncWorker:
         token: str,
         full: bool,
     ) -> ReferenceSyncResult:
-        provider = self._provider_factory(library.id, token)
+        provider = self._provider_factory(library, token)
         try:
             return synchronizer.sync(library, provider, full_relist=full, secrets=(token,))
         finally:

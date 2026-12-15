@@ -279,7 +279,7 @@ def test_fetches_make_no_call_during_a_reloaded_pause(
         LibraryRepository(connection),
         LinkCipher(base64.b64decode(KEY_B64)),
         pause,
-        provider_factory=lambda library_id, token: provider,
+        provider_factory=lambda library, token: provider,
     )
     photo = Photo(
         id=reference_photo_id("ck", "family", ASSET),
@@ -301,8 +301,8 @@ def test_a_poll_makes_no_call_during_a_reloaded_pause(
     clock, pause, connection = reloaded
     calls: list[tuple[str, str]] = []
 
-    def factory(library_id: str, token: str) -> FakeProvider:
-        calls.append((library_id, token))
+    def factory(library: Library, token: str) -> FakeProvider:
+        calls.append((library.id, token))
         return FakeProvider()
 
     worker = ReferenceSyncWorker(

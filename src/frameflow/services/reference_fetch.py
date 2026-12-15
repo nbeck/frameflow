@@ -17,10 +17,16 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Literal, Protocol
 
-from frameflow.domain import Photo, ReferenceSource
+from frameflow.domain import Library, Photo, ReferenceSource
 from frameflow.infrastructure.logging import get_logger
-from frameflow.providers import ReferenceProvider, ReferenceProviderError, Throttled
-from frameflow.providers.cloudkit import CloudKitProvider
+from frameflow.providers import (
+    CloudKitProvider,
+    ReferenceProvider,
+    ReferenceProviderError,
+    ReferenceState,
+    SharedStreamsProvider,
+    Throttled,
+)
 from frameflow.security import LinkCipher, LinkCryptoError
 from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import LibraryRepository
@@ -31,19 +37,36 @@ FETCH_TIMEOUT_SECONDS = 10.0
 FETCH_WORKERS = 2
 MIN_PAUSE_SECONDS = 60.0  # same floor as the sync worker's throttle pause
 
-ProviderFactory = Callable[[str, str], ReferenceProvider]
+# (library row, decrypted link token) -> that library's provider.
+ProviderFactory = Callable[[Library, str], ReferenceProvider]
 
 # Each lane has its own provider and lock per library, so a prefetch never makes a display's
 # real miss wait behind it (RM6b).
 Lane = Literal["serve", "prefetch"]
 
 
-def cloudkit_provider_factory(budget: RequestBudget | None = None) -> ProviderFactory:
-    """Return the default provider factory; its providers count each request on budget."""
+def reference_provider_factory(budget: RequestBudget | None = None) -> ProviderFactory:
+    """Return the default provider factory, used by the sync worker and the fetcher.
 
-    def build(library_id: str, link_token: str) -> ReferenceProvider:
-        on_request = partial(budget.record, library_id) if budget is not None else None
-        return CloudKitProvider(library_id, link_token, on_request=on_request)
+    It builds the provider library.provider names; each provider counts every request on
+    budget. An "ss" provider starts at the partition host stored in provider_state; state
+    that cannot be read gives the host computed from the token. Any other provider value
+    raises ValueError with fixed text.
+    """
+
+    def build(library: Library, link_token: str) -> ReferenceProvider:
+        on_request = partial(budget.record, library.id) if budget is not None else None
+        if library.provider == "ck":
+            return CloudKitProvider(library.id, link_token, on_request=on_request)
+        if library.provider == "ss":
+            try:
+                host = ReferenceState.from_json(library.provider_state).partition_host
+            except ValueError:
+                host = None
+            return SharedStreamsProvider(
+                library.id, link_token, partition_host=host, on_request=on_request
+            )
+        raise ValueError("unknown reference provider")
 
     return build
 
@@ -204,7 +227,7 @@ class ReferenceFetcher:
         self._pause = pause
         self._budget = budget
         self._provider_factory = (
-            provider_factory if provider_factory is not None else cloudkit_provider_factory(budget)
+            provider_factory if provider_factory is not None else reference_provider_factory(budget)
         )
         self._timeout = timeout
         self._lock = threading.Lock()
@@ -230,7 +253,8 @@ class ReferenceFetcher:
         """Return a job for the photo's rendition, reusing the library's provider in this lane.
 
         The provider is rebuilt when the library row's updated_at changes (a replaced link,
-        a status change). Raises FetchFailed if Apple is paused or the link is unusable.
+        a status change). Raises FetchFailed if Apple is paused, the link is unusable or the
+        factory refuses the library (outcome "provider").
         """
 
         if not isinstance(photo.source, ReferenceSource):
@@ -249,10 +273,18 @@ class ReferenceFetcher:
                     token = self._cipher.decrypt(library.id, library.link_token_enc)
                 except LinkCryptoError:
                     raise FetchFailed("link_key") from None
+                provider: ReferenceProvider | None
                 try:
-                    entry = _Provider(library.updated_at, self._provider_factory(library.id, token))
+                    provider = self._provider_factory(library, token)
+                except ValueError:
+                    # A provider or token the factory refuses. Its text is dropped, and the
+                    # raise below happens outside this handler so nothing is chained.
+                    provider = None
                 finally:
                     del token
+                if provider is None:
+                    raise FetchFailed("provider")
+                entry = _Provider(library.updated_at, provider)
                 self._providers[(library.id, lane)] = entry
         return FetchJob(
             library.id, entry, photo.source.provider_asset_id, photo.source.rendition_checksum

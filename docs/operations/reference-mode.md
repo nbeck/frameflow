@@ -14,7 +14,8 @@ docker compose exec frameflow frameflow admin <command>
 ## Add a family
 
 1. Give the owner the [album owner notice](album-owner-notice.md) and wait for them to agree.
-   It says what FrameFlow reads and stores, and how to send a supported link.
+   It says what FrameFlow reads and stores, and which links work (see
+   [Link forms](#link-forms)).
 2. Check the room: `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps reference libraries.
 3. Add the library. The link is read from a hidden prompt, never from an argument:
 
@@ -32,6 +33,61 @@ docker compose exec frameflow frameflow admin <command>
    list at startup): `docker compose up -d --force-recreate`.
 6. After the first poll (up to about 11 minutes after startup), check `GET /status`: the
    library should be `ok` with a photo count above 0.
+
+### Link forms
+
+`library add` accepts two link forms and picks the provider from the link:
+
+| The link starts | Provider | Album |
+|---|---|---|
+| `https://photos.icloud.com/shared/album/` | `ck` | Current shared albums |
+| `https://www.icloud.com/sharedalbum/#` (with or without `www.`) | `ss` | Older ("legacy") shared albums with Public Website turned on |
+
+- Paste the whole link, including everything after the `#`. A legacy link that is cut short
+  is refused.
+- A library keeps its provider. `set-link` takes a new link of the same form only. To change
+  form, add a new library (see [Move a family to a legacy album](#move-a-family-to-a-legacy-album)).
+- Videos in either kind of album are skipped; `/status` counts them in `skipped_videos`.
+
+## Legacy shared albums
+
+A legacy album (`ss`) is read from Apple's shared streams service, not CloudKit. What differs:
+
+- **An unchanged album costs one small request per poll.** FrameFlow asks whether the album
+  changed since the last listing. The log line for such a poll shows `complete=False` and
+  `assets=0`.
+- **A changed album, and every library once a day, gets a full listing.** That is one
+  request, or two when Apple moves the album to another server. For an album of a few
+  thousand photos, expect a response of roughly 2 MB that can take tens of seconds. It runs
+  on the sync worker's own thread, so displays keep showing cached photos meanwhile.
+- **Showing a photo that is not cached yet costs two requests:** one for a download address
+  and one for the image.
+- **Budgets and pauses are shared** with `ck` libraries: the same per-library and global
+  limits, and one pause for every library.
+- **Revoke detection is narrower** than for `ck`. See [Revoked links](#revoked-links).
+
+## Move a family to a legacy album
+
+Use this to move a family from the local folder, or from a `ck` library, to a legacy album
+link. A library cannot change provider in place, and display history does not move with it
+(ADR-0013).
+
+1. Add a new library with the legacy link at the hidden prompt (steps 1 to 3 of
+   [Add a family](#add-a-family)). `library list` shows it with provider `ss`.
+2. Add a display for the new library under a **new** display ID, and store its token:
+
+   ```bash
+   docker compose exec frameflow frameflow admin display add <new-display-id> --library <slug>
+   ```
+
+3. Wait for the first poll, then check `GET /status`: the library is `ok`, the photo count
+   is above 0, and `budget_library_used` is small.
+4. Change the URL on the screen to the new display ID and token. Rotation starts fresh, so
+   photos shown recently may show again.
+5. When the screen is showing the album, retire the old source:
+   - a local display: remove its entry from `FRAMEFLOW_DISPLAY_TOKENS` and recreate the
+     container. The `default` library and the local folder stay; they cannot be removed.
+   - a `ck` library: `library remove <old-slug>`.
 
 ## Remove a family
 
@@ -53,8 +109,8 @@ FrameFlow counts every request it makes to Apple, in a sliding hour:
 A library over its budget, or every library when the global budget is spent, is **cache-only**
 until the oldest requests leave the hour: it still shows cached photos and makes no Apple
 call. Counts are kept in memory, so a restart forgives a spent budget. One listing can
-overshoot a limit by its own request count (a full re-list is about 30 requests), and the
-next check then holds everything.
+overshoot a limit by its own request count (a full `ck` re-list is about 30 requests; an `ss`
+listing is one or two), and the next check then holds everything.
 
 If Apple answers that FrameFlow is going too fast, every library pauses together. The pause
 is stored in the `apple_pause` row, so it **survives a restart**. A longer pause is never
@@ -88,6 +144,17 @@ When the owner stops sharing or deletes the album, Apple tells FrameFlow the lin
    default one-hour interval.
 
 Only sync polls count. A revoked answer on a display request never purges anything.
+
+**Legacy albums (`ss`).** Apple does not document what a turned-off legacy link answers.
+FrameFlow treats "not found" on a full listing as revoked, and only at the server that an
+earlier listing of that library succeeded on. So:
+
+- "Not found" before a library's first successful listing, or straight after Apple moved the
+  album to another server, is **not** treated as revoked. The library keeps its photos and
+  the poll is tried again.
+- If a turned-off link answers anything else, the library is never purged by itself.
+  `last_outcome` in `/status` stays `failed` poll after poll. Confirm with the owner, then
+  run `library remove <slug>`.
 
 To bring a family back, ask the owner for a new link, then replace it. This resets the
 library and lists the album again:
