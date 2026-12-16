@@ -9,7 +9,8 @@ that scripts its own transport; the assertions are the same for all of them.
 - new asset: it appears with a stable provider_asset_id and a rendition;
 - metadata update: the same ID comes back with the new change tag and rendition;
 - asset removed: its ID is in `removed` (incremental), or it is absent (complete listing);
-- unchanged album: an incomplete listing with no assets, so nothing is removed;
+- unchanged album: nothing is removed. The listing is incomplete with no assets ("ck"), or
+  complete with every stored ID ("ss");
 - duplicate content: one asset per provider ID, and IDs stay the same across listings
   even when download URLs are re-signed;
 - fetch: the ID and the checksum the listing stored are enough, and a fetch never lists;
@@ -20,7 +21,8 @@ that scripts its own transport; the assertions are the same for all of them.
 - provider unavailable: every failure raises a ReferenceProviderError subclass.
 
 Two flags say where providers differ. `incremental`: a stored sync token gives only what
-changed ("ck"); otherwise a changed album is listed whole and removal is absence ("ss").
+changed ("ck"); otherwise every poll lists the album whole, removal is absence and no sync
+token is kept ("ss": it never sends a streamCtag, ADR-0013).
 `has_credential`: the retry is a rejected credential renewed once ("ck"); otherwise it is a
 partition move followed once ("ss").
 
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -74,6 +77,7 @@ STORED = ReferenceState(
 # A legacy album token of the real shape (63 letters and digits, "_", 14 more): host p28.
 SS_LINK = "B0" + "SYNTHETICTOKEN" * 4 + "SYNTH" + "_" + "SYNTHETICTOKEN"
 SS_MOVED_HOST = "p42-sharedstreams.icloud.com"  # the host tests/fixtures/.../moved.json names
+# State an earlier build stored, streamCtag included: the provider must ignore that value.
 SS_STORED = ReferenceState(
     partition_host="p28-sharedstreams.icloud.com",
     sync_token="SYNTH-CTAG-0001",  # noqa: S106 - synthetic
@@ -291,9 +295,9 @@ def _twin(photo: dict[str, Any], guid: str, suffix: str = "") -> dict[str, Any]:
 class SharedStreamsHarness:
     """Scripts a FakeTransport for SharedStreamsProvider.
 
-    Every changed album is listing_full.json with one photo added, changed or left out. A
-    listing made with the stored state first sends the stored streamCtag; when the album
-    changed, the complete listing follows, so a changed album is scripted twice.
+    Every changed album is listing_full.json with one photo added, changed or left out.
+    Every poll is one full listing, whatever the stored state holds, so each album is
+    scripted once (ADR-0013: a streamCtag is never sent).
     """
 
     incremental = False
@@ -308,7 +312,6 @@ class SharedStreamsHarness:
         "throttled (429)",
         "throttled (503 Retry-After)",
         "moved twice",
-        "moved again at the full listing",
         "moved to an invalid host",
         "album gone (404 at the stored host)",
     )
@@ -352,12 +355,11 @@ class SharedStreamsHarness:
         photos: list[dict[str, Any]] = ss_fixture("listing_full")["photos"]
         return photos
 
-    def _album(self, photos: list[dict[str, Any]], times: int = 2) -> None:
-        """Script listing_full.json with these photos and a new streamCtag, `times` times."""
+    def _album(self, photos: list[dict[str, Any]]) -> None:
+        """Script listing_full.json with these photos and a new streamCtag, once."""
 
         body = ss_fixture("listing_full") | {"streamCtag": "SYNTH-CTAG-0002", "photos": photos}
-        for _ in range(times):
-            self._webstream(ss_response(body))
+        self._webstream(ss_response(body))
 
     def empty(self) -> None:
         self._webstream(ss_response("listing_empty"))
@@ -379,15 +381,15 @@ class SharedStreamsHarness:
         self._album([one, three])
 
     def unchanged(self) -> None:
-        self._webstream(ss_response("listing_unchanged"))
+        self.full()  # the same album again: there is no cheaper "unchanged" request
 
     def duplicates(self) -> None:
         one, two, three = self._photos()
-        self._album([one, two, three, _twin(one, self.duplicate_ids[1])], times=1)
+        self._album([one, two, three, _twin(one, self.duplicate_ids[1])])
 
     def retry_once(self) -> None:
         self._webstream(ss_response("moved", status=330))
-        self._webstream(ss_response("listing_unchanged"))
+        self.full()
 
     def _asset_urls(self, response: Answer) -> None:
         self.transport.add("POST", "/sharedstreams/webasseturls", response)
@@ -444,11 +446,10 @@ class SharedStreamsHarness:
 
         moved = ss_response("moved", status=330)
         not_found = ss_response({}, status=404)
-        changed = ss_response("listing_with_video")  # another streamCtag: not "unchanged"
         nowhere = ss_response({"X-Apple-MMe-Host": "synthetic.example"}, status=330)
         throttled = ss_response({}, status=503, headers={"retry-after": "60"})
         kinds: dict[str, tuple[list[Answer], type[ReferenceProviderError]]] = {
-            # The request with the stored streamCtag raises these; no full listing follows.
+            # One request each, except a move: at most one is followed per listing.
             "server error (500)": ([ss_response({}, status=500)], ProviderUnavailable),
             "bad gateway (502)": ([HttpResponse(502, {}, b"<html>")], ProviderUnavailable),
             "network error": ([TransportError("network error")], ProviderUnavailable),
@@ -457,11 +458,8 @@ class SharedStreamsHarness:
             "throttled (503 Retry-After)": ([throttled], Throttled),
             "moved twice": ([moved, moved], ProviderUnavailable),
             "moved to an invalid host": ([nowhere], ProviderUnavailable),
-            # That request does not decide these; the full listing after it does.
-            "malformed JSON": ([NOT_JSON, NOT_JSON], ProviderUnavailable),
-            "album gone (404 at the stored host)": ([not_found, not_found], LinkRevoked),
-            # One move is followed per listing, not one per request.
-            "moved again at the full listing": ([moved, changed, moved], ProviderUnavailable),
+            "malformed JSON": ([NOT_JSON], ProviderUnavailable),
+            "album gone (404 at the stored host)": ([not_found], LinkRevoked),
         }
         answers, error = kinds[kind]
         for answer in answers:
@@ -546,7 +544,10 @@ def test_empty_library(harness: Harness) -> None:
     assert listing.complete is True
     assert listing.assets == ()
     assert listing.removed == frozenset()
-    assert listing.state.sync_token
+    if harness.incremental:
+        assert listing.state.sync_token
+    else:
+        assert listing.state.sync_token is None  # nothing is kept that could be sent back
 
 
 def test_new_asset(harness: Harness) -> None:
@@ -587,12 +588,18 @@ def test_unchanged_album_removes_nothing(harness: Harness) -> None:
 
     listing = harness.provider.list_changes(harness.stored)
 
-    assert listing.complete is False  # so the caller removes nothing
-    assert listing.assets == ()
+    if harness.incremental:
+        assert listing.complete is False  # so the caller removes nothing
+        assert listing.assets == ()
+        assert listing.removed == frozenset()
+        assert listing.state.sync_token
+        return
+    # A complete listing with every stored ID: absence is the only removal, so none happens.
+    assert listing.complete is True
     assert listing.removed == frozenset()
-    assert listing.state.sync_token
-    if not harness.incremental:
-        assert listing.state == harness.stored
+    assert ids(listing) == list(harness.stored_ids)
+    assert listing.state == replace(harness.stored, sync_token=None)
+    assert harness.transport.bodies() == [{"streamCtag": None}]  # one request, no streamCtag
 
 
 def test_asset_not_in_album_is_absent_from_full_listing(harness: Harness) -> None:
@@ -632,8 +639,10 @@ def test_retry_once_when_listing(harness: Harness) -> None:
 
     listing = harness.provider.list_changes(harness.stored)
 
-    assert listing.complete is False
-    if not harness.has_credential:  # the retry followed a partition move: the new host is kept
+    if harness.has_credential:
+        assert listing.complete is False
+    else:  # the retry followed a partition move: the new host is kept
+        assert listing.complete is True
         assert listing.state.partition_host == SS_MOVED_HOST
 
 

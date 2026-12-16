@@ -67,6 +67,7 @@ MARKERS = (
     *NAMES,
 )
 CONFIRMED = ReferenceState(partition_host=LONG_HOST)
+# State an earlier build stored: it kept the listing's streamCtag. It must never be sent.
 STORED = ReferenceState(partition_host=LONG_HOST, sync_token=CTAG)
 
 
@@ -226,7 +227,7 @@ def test_a_partition_move_is_followed_once_and_returned_in_state(
 
     assert hosts(fake_transport) == [LONG_HOST, MOVED_HOST]
     assert fake_transport.bodies() == [{"streamCtag": None}] * 2
-    assert listing.state == ReferenceState(partition_host=MOVED_HOST, sync_token=CTAG)
+    assert listing.state == ReferenceState(partition_host=MOVED_HOST)
     assert listing.complete is True
 
 
@@ -250,19 +251,6 @@ def test_a_second_partition_move_is_refused(fake_transport: FakeTransport) -> No
 
     assert caught.value.status == 330
     assert_clean(str(caught.value))
-
-
-def test_one_move_per_call_covers_the_shortcut_and_the_full_listing(
-    fake_transport: FakeTransport,
-) -> None:
-    add_stream(fake_transport, ss_response("moved", status=330))
-    add_stream(fake_transport, ss_response({"streamCtag": "SYNTH-CTAG-0009", "photos": []}))
-    add_stream(fake_transport, ss_response({"X-Apple-MMe-Host": LONG_HOST}, status=330))
-
-    with pytest.raises(ProviderUnavailable, match="moved more than once"):
-        make(fake_transport).list_changes(STORED)
-
-    assert hosts(fake_transport) == [LONG_HOST, MOVED_HOST, MOVED_HOST]
 
 
 @pytest.mark.parametrize(
@@ -317,10 +305,7 @@ def test_an_empty_album_is_a_complete_empty_listing(fake_transport: FakeTranspor
         assets=(),
         removed=frozenset(),
         complete=True,
-        state=ReferenceState(
-            partition_host=LONG_HOST,
-            sync_token="SYNTH-CTAG-0000",  # noqa: S106 - synthetic
-        ),
+        state=ReferenceState(partition_host=LONG_HOST),
         skipped_videos=0,
         skipped_live_video_parts=0,
         fingerprint_mismatches=0,
@@ -337,7 +322,7 @@ def test_a_full_listing_is_complete_and_maps_the_named_fields(
 
     assert listing.complete is True
     assert listing.removed == frozenset()
-    assert listing.state == ReferenceState(partition_host=LONG_HOST, sync_token=CTAG)
+    assert listing.state == ReferenceState(partition_host=LONG_HOST)
     assert sorted(by_id(listing)) == [f"SYNTH-GUID-000{n}" for n in (1, 2, 3)]
     asset = by_id(listing)[GUID]
     assert asset.original_type == "public.jpeg"
@@ -360,50 +345,54 @@ def test_a_full_listing_is_complete_and_maps_the_named_fields(
         assert request.headers == {"content-type": "text/plain", "user-agent": "frameflow"}
 
 
-def test_an_unchanged_ctag_gives_an_empty_incomplete_listing(
-    fake_transport: FakeTransport,
-) -> None:
-    add_stream(fake_transport, "listing_unchanged")
+def test_no_request_ever_carries_a_streamctag(fake_transport: FakeTransport) -> None:
+    """ADR-0013, "Never send a streamCtag": every webstream body is {"streamCtag": null}."""
 
-    listing = make(fake_transport).list_changes(STORED)
+    add_stream(fake_transport, "listing_full")  # the first poll: nothing stored
+    add_stream(fake_transport, "listing_full")  # a poll with state an earlier build stored
+    add_stream(fake_transport, "listing_full")  # the daily full re-list
+    add_stream(fake_transport, ss_response("moved", status=330))  # a followed partition move
+    add_stream(fake_transport, "listing_full")
+    add_urls(fake_transport)  # a fetch with one expired URL
+    add_image(fake_transport, raw(410))
+    add_urls(fake_transport)
+    add_image(fake_transport)
+    provider = make(fake_transport)
 
-    assert fake_transport.bodies() == [{"streamCtag": CTAG}]
-    assert listing == ReferenceListing(
-        assets=(),
-        removed=frozenset(),
-        complete=False,
-        state=STORED,
-        skipped_videos=0,
-        skipped_live_video_parts=0,
-        fingerprint_mismatches=0,
-    )
+    listings = [
+        provider.list_changes(ReferenceState()),
+        provider.list_changes(STORED),
+        provider.list_changes(replace(STORED, sync_token=None)),  # what full_relist sends
+        provider.list_changes(STORED),
+    ]
+    provider.fetch_rendition(GUID, rendition_checksum=SUM)
+
+    streams = [
+        body
+        for path, body in zip(fake_transport.paths(), fake_transport.bodies(), strict=True)
+        if path.endswith(WEBSTREAM)
+    ]
+    assert streams == [{"streamCtag": None}] * 5
+    assert len(fake_transport.requests) == 9
+    for request in fake_transport.requests:
+        assert "SYNTH-CTAG" not in request.url
+        assert b"SYNTH-CTAG" not in (request.body or b"")
+        assert "SYNTH-CTAG" not in repr(request.headers)
+    for listing in listings:
+        assert listing.complete is True
+        assert len(listing.assets) == 3
+        assert listing.state.sync_token is None  # nothing stored can be sent back
+        assert "SYNTH-CTAG" not in listing.state.to_json()
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        ss_response({"streamCtag": "SYNTH-CTAG-0009", "photos": []}),  # a new ctag
-        ss_response("listing_full"),  # photos came back
-        ss_response({"photos": []}),  # no ctag in the answer
-        ss_response({"streamCtag": CTAG}),  # no photos list
-        ss_response({"error": 1}),
-        raw(200, b"<html>"),
-        raw(400),
-        raw(404),
-    ],
-)
-def test_any_other_ctag_answer_falls_back_to_a_full_listing(
-    fake_transport: FakeTransport, answer: HttpResponse
-) -> None:
-    add_stream(fake_transport, answer)
+def test_a_poll_with_old_stored_state_is_one_full_listing(fake_transport: FakeTransport) -> None:
     add_stream(fake_transport, "listing_full")
 
     listing = make(fake_transport).list_changes(STORED)
 
-    assert fake_transport.bodies() == [{"streamCtag": CTAG}, {"streamCtag": None}]
+    assert fake_transport.bodies() == [{"streamCtag": None}]
     assert listing.complete is True
-    assert len(listing.assets) == 3
-    assert listing.state == STORED
+    assert listing.state == CONFIRMED  # the stored streamCtag is dropped, the host kept
 
 
 @pytest.mark.parametrize(
@@ -412,10 +401,11 @@ def test_any_other_ctag_answer_falls_back_to_a_full_listing(
         (raw(429), Throttled),
         (raw(503, headers={"retry-after": "30"}), Throttled),
         (raw(500), ProviderUnavailable),
+        (raw(400), ProviderUnavailable),
         (TransportError("timeout"), ProviderUnavailable),
     ],
 )
-def test_a_failed_ctag_request_is_not_followed_by_a_full_listing(
+def test_a_failed_listing_is_one_request_and_is_never_retried_with_a_streamctag(
     fake_transport: FakeTransport,
     answer: HttpResponse | BaseException,
     error: type[ReferenceProviderError],
@@ -425,26 +415,10 @@ def test_a_failed_ctag_request_is_not_followed_by_a_full_listing(
     with pytest.raises(error):
         make(fake_transport).list_changes(STORED)
 
-    assert len(fake_transport.requests) == 1
-
-
-def test_no_stored_ctag_and_the_daily_full_relist_ask_for_a_full_listing(
-    fake_transport: FakeTransport,
-) -> None:
-    add_stream(fake_transport, "listing_full")
-    add_stream(fake_transport, "listing_full")
-    provider = make(fake_transport)
-
-    first = provider.list_changes(CONFIRMED)
-    relist = provider.list_changes(replace(STORED, sync_token=None))  # what full_relist sends
-
-    assert fake_transport.bodies() == [{"streamCtag": None}] * 2
-    assert first.complete is True
-    assert relist.complete is True
+    assert fake_transport.bodies() == [{"streamCtag": None}]
 
 
 def test_the_listing_timeout_is_used_only_for_webstream(fake_transport: FakeTransport) -> None:
-    add_stream(fake_transport, ss_response({"streamCtag": "SYNTH-CTAG-0009", "photos": []}))
     add_stream(fake_transport, "listing_full")
     add_urls(fake_transport)
     add_image(fake_transport)
@@ -455,7 +429,6 @@ def test_the_listing_timeout_is_used_only_for_webstream(fake_transport: FakeTran
 
     assert LISTING_TIMEOUT_SECONDS == 60.0
     assert [request.timeout for request in fake_transport.requests] == [
-        LISTING_TIMEOUT_SECONDS,
         LISTING_TIMEOUT_SECONDS,
         REQUEST_TIMEOUT_SECONDS,
         REQUEST_TIMEOUT_SECONDS,
@@ -821,7 +794,6 @@ def test_retry_after_accepts_an_http_date(fake_transport: FakeTransport) -> None
 
 def test_404_at_a_confirmed_host_is_link_revoked(fake_transport: FakeTransport) -> None:
     add_stream(fake_transport, raw(404))
-    add_stream(fake_transport, raw(404))  # the ctag request: decided by the full listing
     add_stream(fake_transport, raw(404))
     provider = make(fake_transport)
 
@@ -831,11 +803,7 @@ def test_404_at_a_confirmed_host_is_link_revoked(fake_transport: FakeTransport) 
         assert caught.value.status == 404
         assert_clean(str(caught.value))
 
-    assert fake_transport.bodies() == [
-        {"streamCtag": None},
-        {"streamCtag": CTAG},
-        {"streamCtag": None},
-    ]
+    assert fake_transport.bodies() == [{"streamCtag": None}] * 2
 
 
 def test_404_at_an_unconfirmed_host_is_unavailable(fake_transport: FakeTransport) -> None:
@@ -872,9 +840,8 @@ def test_404_on_the_fetch_path_is_never_link_revoked(fake_transport: FakeTranspo
 def test_on_request_is_called_once_per_request(fake_transport: FakeTransport) -> None:
     seen: list[int] = []
     provider = make(fake_transport, on_request=lambda: seen.append(1))
-    add_stream(fake_transport, "listing_unchanged")  # shortcut: 1
-    add_stream(fake_transport, ss_response({"photos": []}))  # fallback: 2
-    add_stream(fake_transport, "listing_full")
+    add_stream(fake_transport, "listing_full")  # one full listing: 1
+    add_stream(fake_transport, "listing_full")  # old stored state: still 1
     add_stream(fake_transport, ss_response("moved", status=330))  # move: 2
     add_stream(fake_transport, "listing_full")
     add_urls(fake_transport)  # fetch with one expired URL: 4
@@ -884,7 +851,7 @@ def test_on_request_is_called_once_per_request(fake_transport: FakeTransport) ->
     counts = []
 
     for call in (
-        lambda: provider.list_changes(STORED),
+        lambda: provider.list_changes(CONFIRMED),
         lambda: provider.list_changes(STORED),
         lambda: provider.list_changes(ReferenceState()),
         lambda: provider.fetch_rendition(GUID, rendition_checksum=SUM),
@@ -892,7 +859,7 @@ def test_on_request_is_called_once_per_request(fake_transport: FakeTransport) ->
         call()
         counts.append(len(seen))
 
-    assert counts == [1, 3, 5, 9]
+    assert counts == [1, 2, 4, 8]
     assert len(seen) == len(fake_transport.requests)
 
 

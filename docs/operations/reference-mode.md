@@ -53,18 +53,48 @@ docker compose exec frameflow frameflow admin <command>
 
 A legacy album (`ss`) is read from Apple's shared streams service, not CloudKit. What differs:
 
-- **An unchanged album costs one small request per poll.** FrameFlow asks whether the album
-  changed since the last listing. The log line for such a poll shows `complete=False` and
-  `assets=0`.
-- **A changed album, and every library once a day, gets a full listing.** That is one
-  request, or two when Apple moves the album to another server. For an album of a few
-  thousand photos, expect a response of roughly 2 MB that can take tens of seconds. It runs
-  on the sync worker's own thread, so displays keep showing cached photos meanwhile.
+- **Every poll is one full listing.** That is one request, or two when Apple moves the
+  album to another server. Expect about 15 to 25 seconds of Apple's server time per poll,
+  in one response whose size grows with the album. It runs on the sync worker's own thread,
+  so displays keep showing cached photos meanwhile. The log line for a poll shows
+  `complete=True` and the photo count.
+- **FrameFlow never asks "has the album changed?".** That request carries a marker called
+  `streamCtag`. After a request with one, Apple served the album as empty to every later
+  request until the owner turned sharing off and on (ADR-0013, "Never send a streamCtag").
+  Do not send one with another tool either. See
+  [A legacy album that went empty](#a-legacy-album-that-went-empty).
 - **Showing a photo that is not cached yet costs two requests:** one for a download address
   and one for the image.
 - **Budgets and pauses are shared** with `ck` libraries: the same per-library and global
   limits, and one pause for every library.
 - **Revoke detection is narrower** than for `ck`. See [Revoked links](#revoked-links).
+
+### A legacy album that went empty
+
+Apple can serve a legacy album as empty: the listing succeeds and has no photos. Versions
+before the `streamCtag` fix caused this with their own polls.
+
+**Signs.** `GET /status` shows the library `degraded` with the reason `anomaly`, and
+`last_outcome` is `held_anomaly` poll after poll. The album's own web page shows no photos
+in a browser. FrameFlow holds the empty listing, so no photo is removed and displays keep
+showing cached photos. A library that has not synced a photo yet is not held: it shows `ok`
+with a photo count of 0.
+
+**Recovery.**
+
+1. Do **not** run `accept-sync`. It would apply the empty listing and remove the library's
+   photos.
+2. Make sure the running version has the fix (see the changelog). An older version empties
+   the album again at its next poll.
+3. Ask the owner to turn the album's Public Website setting off and on in Photos.
+4. If the link is the same, do nothing more. If the owner got a new link, replace it:
+
+   ```bash
+   docker compose exec frameflow frameflow admin library set-link <slug>
+   ```
+
+5. After the next poll, check `GET /status`: the library is `ok` and the photo count is
+   back.
 
 ## Move a family to a legacy album
 

@@ -468,6 +468,8 @@ provider `ss`" (Accepted).
 - **SSd.** `security/share_link.py` accepts the legacy form. The provider factory takes the
   library and picks the provider. Operator docs, the album-owner notice and ADR status are
   updated. This is the only part that changes runtime behavior and needs a deploy.
+- **Follow-up fix (2026-12-16).** The provider never sends a `streamCtag`. Every poll is one
+  full listing (ADR-0013, "Never send a streamCtag"). Needs a deploy.
 
 **Rules**
 

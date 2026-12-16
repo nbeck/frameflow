@@ -161,6 +161,8 @@ provider reference. `Photo.source_path` is no longer a non-optional field on eve
   (`scripts/sharedstreams_manual_check.py`) ran against one real album of a few thousand
   items. The results are in "Manual check results" at the end of this section. The link
   parser accepts legacy links, and `library add` stores them with provider `ss`.
+- Amended 2026-12-16: the `streamCtag` "unchanged" poll is removed. See "Never send a
+  streamCtag" below.
 - Scope: legacy "Public Website" shared album links (`https://www.icloud.com/sharedalbum/#…`),
   read through the sharedstreams API. Nothing here changes `local` or `ck`.
 
@@ -181,13 +183,36 @@ of the image.
 
 **Rules 4 and 5 apply as written.** "Removed" always means "absent from a complete listing".
 
-- A full `ss` listing (sent with no `streamCtag`) is complete. The API has no change feed
-  that FrameFlow relies on.
-- A poll that sends the stored `streamCtag` and gets back no photos and the same
-  `streamCtag` is "unchanged". It is an empty, incomplete listing: nothing is added,
-  updated or removed. Any other answer is followed by a full listing.
-- The daily full relist always asks for a full listing.
-- The 50% anomaly hold applies to `ss` as it does to `ck`.
+- Every `ss` poll is one full listing, sent with a null `streamCtag`. It is complete. The
+  API has no change feed that FrameFlow relies on.
+- The daily full relist is the same request.
+- The 50% anomaly hold applies to `ss` as it does to `ck`. An album that Apple serves as
+  empty (see below) is a complete listing with no photos, so it is held and nothing is
+  removed.
+
+**Never send a streamCtag.** Added 2026-12-16 (issue #157), after two manual checks.
+
+- **Rule.** No request carries a non-null `streamCtag`, on any path. The only listing body
+  is `{"streamCtag": null}`. The value a listing returns is not read, stored or sent back.
+  The stored sync token of an `ss` library is always empty. A value that an earlier build
+  stored is ignored, and the next applied listing drops it.
+- **Finding (Verified, manual checks on 2026-12-15 and 2026-12-16, two legacy albums).**
+  After any listing request that sent a non-null `streamCtag`, Apple served that album as
+  empty (status 200, a body of a few hundred bytes, no photos) to later requests from the
+  same network. That included a plain browser on Apple's own web page for the album. It
+  lasted until the owner turned sharing off and on in Photos.
+- **Control (one run).** After a sharing toggle, two full listings about 20 minutes apart,
+  with no `streamCtag` request in between, both returned every photo.
+- **Mechanism: unknown.** A cursor that Apple keeps per client is Inferred, not verified.
+  The rule does not depend on the mechanism.
+- **What this replaces.** This section first had a poll that sent the stored `streamCtag`
+  and read an answer with no photos as "unchanged". That answer was the empty album
+  described here. The poll is removed.
+- **Cost.** Every poll is a full listing: about 15 to 25 seconds of server time, in one
+  response whose size grows with the album. Listings keep their own 60-second timeout.
+- **Recovery for an album that already went empty.** The owner turns sharing off and on in
+  Photos. If that gives a new link, the operator runs `library set-link`. The steps are in
+  `docs/operations/reference-mode.md`.
 
 **Rule 6, restated.** Moving a family between providers restarts display history:
 
@@ -222,11 +247,14 @@ link from that album is recorded in this repository.
 - **Partition.** The host computed from the token answered directly; no move (330) was seen.
   The partition characters (the second character for a token that starts with `A`, otherwise
   the second and third) are read as base62, so an `_` there is a refused link.
-- **Listing size and time.** One full listing is one response of roughly 2 MB. The first one
-  took tens of seconds; later ones were fast. Listings therefore get their own 60-second
-  timeout, and the fetch path never lists.
-- **Unchanged answer.** A listing sent with the `streamCtag` from the last full listing came
-  back with no photos and a body of a few hundred bytes. This is the "unchanged" poll above.
+- **Listing size and time.** One full listing is one response of roughly 2 MB. Full listings
+  took about 16 to 23 seconds; one repeat listing of the same album soon after was fast.
+  Treat the time as variable and server-side, not tied to album size. Listings therefore get
+  their own 60-second timeout, and the fetch path never lists.
+- **Answer to a `streamCtag` request (corrected 2026-12-16).** A listing sent with the
+  `streamCtag` from the last full listing came back with no photos and a body of a few
+  hundred bytes. It was first read as "unchanged". It was the album being served empty: see
+  "Never send a streamCtag" above.
 - **Renditions.** Every photo had two: a small one and a large one, keyed by their long edge.
   The 1920 rule picks the large one. A lookup for one guid returned an address for each, good
   for about 20 minutes.

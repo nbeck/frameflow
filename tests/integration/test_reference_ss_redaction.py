@@ -79,8 +79,7 @@ def _marked(name: str) -> dict[str, Any]:
 
 def _listing() -> dict[str, Any]:
     body = _marked("listing_full")
-    body["photos"] = body["photos"][:2]
-    body["streamCtag"] = "CTAG-0001"  # stored as the sync token on purpose; not a marker
+    body["photos"] = body["photos"][:2]  # the streamCtag stays a marker: it is never stored
     return body
 
 
@@ -193,8 +192,9 @@ def test_nothing_private_reaches_logs_database_status_or_errors(
         add("GET", DOWNLOAD, HttpResponse(500, {}, b"MARKER download failure page"))
         assert show() == 200
 
-        # A malformed answer to both listing requests, then a throttle.
+        # Two malformed listings (each poll is one request), then a throttle.
         add("POST", WEBSTREAM, HttpResponse(200, {}, b"<html>MARKER not json</html>"))
+        assert poll() == "failed"
         add("POST", WEBSTREAM, ss_response({"photos": "MARKER not a list"}))
         assert poll() == "failed"
         add("POST", WEBSTREAM, ss_response({"error": "MARKER"}, 429, {"retry-after": "120"}))
@@ -225,13 +225,10 @@ def test_nothing_private_reaches_logs_database_status_or_errors(
 
         not_found = ss_response({"reason": "MARKER"}, status=404)
         gone = ck_image(b"MARKER", status=403)
-        raises(("POST", WEBSTREAM, not_found), ("POST", WEBSTREAM, not_found), fetch=False)
+        raises(("POST", WEBSTREAM, not_found), fetch=False)
         raises(("POST", WEBSTREAM, ss_response({}, 429, {"retry-after": "5"})), fetch=False)
-        raises(
-            ("POST", WEBSTREAM, HttpResponse(200, {}, b"MARKER")),
-            ("POST", WEBSTREAM, ss_response({"photos": "MARKER"})),
-            fetch=False,
-        )
+        raises(("POST", WEBSTREAM, HttpResponse(200, {}, b"MARKER")), fetch=False)
+        raises(("POST", WEBSTREAM, ss_response({"photos": "MARKER"})), fetch=False)
         bad_move = ss_response({"X-Apple-MMe-Host": "marker.example.com"}, status=330)
         raises(("POST", WEBSTREAM, bad_move), fetch=False)
         raises(("POST", WEBSTREAM, TransportError(f"cannot reach {token_url}")), fetch=False)
@@ -264,6 +261,9 @@ def test_nothing_private_reaches_logs_database_status_or_errors(
         # The scan is not vacuous: the markers were sent, received and (where meant) stored.
         assert all(TOKEN in request.url for request in fake_transport.requests[:2])
         assert "MARKERCAPTION" in json.dumps(_listing())
+        assert "MARKER-CTAG" in json.dumps(_listing())
+        sent = [request.body or b"" for request in fake_transport.requests]
+        assert not [body for body in sent if b"CTAG" in body]  # no streamCtag is ever sent
         assert "sharedstreams listing library=streams complete=True assets=2" in caplog.text
         assert len(errors) > 40
 
