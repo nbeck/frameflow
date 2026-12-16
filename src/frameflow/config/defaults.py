@@ -12,6 +12,9 @@ DEFAULT_PHOTO_LIBRARY = "photos"
 
 DEFAULT_GENERATED_PATH = "data/generated"
 DEFAULT_DISPLAY_MAX_EDGE = 1920
+# #177. A display that asks again within this many seconds gets the same photo (DAKboard asks
+# twice per refresh). 0 turns it off.
+DEFAULT_DISPLAY_REPEAT_SECONDS = 10
 
 DEFAULT_SYNC_ENABLED = False
 DEFAULT_SYNC_INTERVAL_SECONDS = 300

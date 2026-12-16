@@ -9,6 +9,7 @@ from .defaults import (
     DEFAULT_AUTH_DISABLED,
     DEFAULT_DATABASE_PATH,
     DEFAULT_DISPLAY_MAX_EDGE,
+    DEFAULT_DISPLAY_REPEAT_SECONDS,
     DEFAULT_ENVIRONMENT,
     DEFAULT_GENERATED_PATH,
     DEFAULT_HOST,
@@ -42,6 +43,7 @@ class Settings(BaseSettings):
     generated_path: str = Field(default=DEFAULT_GENERATED_PATH)
 
     display_max_edge: int = Field(default=DEFAULT_DISPLAY_MAX_EDGE, gt=0)
+    display_repeat_seconds: int = Field(default=DEFAULT_DISPLAY_REPEAT_SECONDS, ge=0)
 
     log_level: str = Field(default=DEFAULT_LOG_LEVEL)
 

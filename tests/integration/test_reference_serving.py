@@ -37,6 +37,7 @@ from frameflow.providers import (
 from frameflow.rotation import RotationEngine
 from frameflow.security import LinkCipher
 from frameflow.services import PhotoService
+from frameflow.services.display_repeat import DisplayRepeatWindow
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ApplePause, FetchJob, ReferenceFetcher
@@ -842,3 +843,39 @@ def test_budget_that_frees_lets_the_fetch_through(world: World) -> None:
 
     assert served is not None and served.photo.id == photo.id
     assert world.provider.calls == ["asset-1"]
+
+
+# --- Display repeat window (#177) -------------------------------------------------------
+
+
+def test_a_repeat_makes_no_prefetch_and_no_provider_call(world: World) -> None:
+    shown, upcoming = _served_then_next(world)
+    prefetcher = SpyPrefetcher()
+    service = PhotoService(
+        photo_repository=PhotoRepository(world.connection),
+        history_repository=RotationHistoryRepository(world.connection),
+        selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=world.cache,
+        display_failures=world.failures,
+        reference_fetcher=world.fetcher(),
+        prefetcher=prefetcher,
+        repeat_window=DisplayRepeatWindow(10, world.clock),
+    )
+    served = service.get_next_display_image("family", "kitchen")
+    assert served is not None and served.photo.id == shown.id
+    calls = list(world.provider.calls)  # the one prefetch of the upcoming photo
+
+    world.clock.t += 2.0
+    again = service.get_next_display_image("family", "kitchen")
+
+    assert again is not None and again.photo.id == shown.id
+    assert again.path == served.path
+    assert prefetcher.displays == ["kitchen"]
+    assert world.provider.calls == calls
+    assert world.history("kitchen") == [shown.id]
+
+    world.clock.t += 8.0
+    following = service.get_next_display_image("family", "kitchen")
+
+    assert following is not None and following.photo.id == upcoming.id
+    assert world.history("kitchen") == [upcoming.id, shown.id]
