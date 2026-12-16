@@ -235,7 +235,7 @@ otherwise rewritten:
 
 ## Consequences
 
-- Easier: set up a family's DAKboard, check library health, from a browser away from home,
+- Easier: set up a family's DAKboard, and check library health from a browser away from home,
   without a terminal on the Mac.
 - Harder: FrameFlow now depends on Cloudflare Access for the admin page. If Cloudflare or
   the tunnel is down, the page is unreachable; the CLI still works on the Mac.
