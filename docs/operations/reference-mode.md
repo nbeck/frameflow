@@ -23,6 +23,9 @@ docker compose exec frameflow frameflow admin <command>
    docker compose exec frameflow frameflow admin library add <slug> --name "<Family name>"
    ```
 
+   If the owner later turns the link off and on, the URL changes: see
+   [Revoked links](#revoked-links).
+
 4. Add a display for it. The token is printed once, so store it then:
 
    ```bash
@@ -186,8 +189,9 @@ earlier listing of that library succeeded on. So:
   `last_outcome` in `/status` stays `failed` poll after poll. Confirm with the owner, then
   run `library remove <slug>`.
 
-To bring a family back, ask the owner for a new link, then replace it. This resets the
-library and lists the album again:
+To bring a family back, ask the owner to turn the link on again and send it. Turning a link
+off and on in Photos gives a new URL, and the old one never works again, so always replace
+it. This resets the library and lists the album again:
 
 ```bash
 docker compose exec frameflow frameflow admin library set-link <slug>
