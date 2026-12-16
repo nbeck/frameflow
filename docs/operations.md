@@ -44,6 +44,7 @@ cp .env.example .env
 | `FRAMEFLOW_SYNC_INTERVAL_SECONDS` | `300` | Seconds between scheduled sync runs. Must be greater than 0. |
 | `FRAMEFLOW_REFERENCE_SYNC_ENABLED` | `false` | Start the reference sync worker (needs `FRAMEFLOW_LINK_KEY` and a reference library). See [Reference sync worker](#reference-sync-worker). |
 | `FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS` | `3600` | Seconds between polls of each reference library, jittered by ±20%. Minimum 900. |
+| `FRAMEFLOW_DISPLAY_REPEAT_SECONDS` | `10` | Seconds a display gets the same photo again when it asks twice (DAKboard asks twice per refresh). The repeat records no history and makes no provider request. Kept in memory only. `0` turns it off. |
 | `FRAMEFLOW_REFERENCE_CACHE_MAX_MB` | `1024` | Megabytes of cached display JPEGs kept per reference library. After each new file is stored, the least recently served files are deleted until the library is under the cap; they are fetched again when needed. Local libraries are never trimmed. Must be greater than 0. |
 
 ### Sample `.env` for local production

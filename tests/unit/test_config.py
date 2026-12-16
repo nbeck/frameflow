@@ -334,6 +334,20 @@ def test_malformed_link_key_fails_validation_without_echo(
 
 
 @pytest.mark.unit
+def test_display_repeat_seconds_defaults_to_10(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FRAMEFLOW_DISPLAY_REPEAT_SECONDS", raising=False)
+
+    assert Settings(_env_file=None).display_repeat_seconds == 10  # type: ignore[call-arg]
+
+
+@pytest.mark.unit
+def test_display_repeat_seconds_accepts_zero_and_rejects_negative() -> None:
+    assert Settings(display_repeat_seconds=0).display_repeat_seconds == 0
+    with pytest.raises(ValidationError):
+        Settings(display_repeat_seconds=-1)
+
+
+@pytest.mark.unit
 def test_max_reference_libraries_must_not_be_negative() -> None:
     with pytest.raises(ValidationError):
         Settings(max_reference_libraries=-1)

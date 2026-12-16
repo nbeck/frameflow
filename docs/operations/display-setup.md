@@ -191,6 +191,8 @@ The display endpoint skips photos it cannot serve and shows the next one:
 
 If no photo can be served, the endpoint returns 503 (above).
 
+A display that asks again within `FRAMEFLOW_DISPLAY_REPEAT_SECONDS` (default `10`) gets the same photo again, as long as it is still available. DAKboard asks twice per refresh, so this keeps history to the photos the screen showed. The repeat is not recorded and makes no provider request. Set it to `0` to pick a new photo on every request.
+
 ### Display images and generated files
 
 The endpoint always returns a JPEG generated from the original, with its longest edge at most `FRAMEFLOW_DISPLAY_MAX_EDGE` pixels (default `1920`) and EXIF orientation applied. Generated JPEGs are written under `FRAMEFLOW_GENERATED_PATH` (default `data/generated`), which must be outside the photo library; startup fails otherwise. Originals are never modified. Deleting the generated folder is safe: JPEGs are regenerated on the next request for each photo, at about 150 ms for a 12 MP HEIC on an Apple M-series Mac.

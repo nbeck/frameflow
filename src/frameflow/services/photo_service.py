@@ -11,6 +11,7 @@ from frameflow.derivatives import DisplayFailures, DisplayImageCache, DisplayIma
 from frameflow.domain import DisplayEvent, Photo, ReferenceSource
 from frameflow.history import PhotoNotInLibraryError, RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
+from frameflow.services.display_repeat import DisplayRepeatWindow
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import FetchFailed, FetchJob, ReferenceFetcher
@@ -54,6 +55,7 @@ class PhotoService:
         display_failures: DisplayFailures | None = None,
         reference_fetcher: ReferenceFetcher | None = None,
         prefetcher: Prefetcher | None = None,
+        repeat_window: DisplayRepeatWindow | None = None,
     ) -> None:
         self._photo_repository = photo_repository
         self._history_repository = history_repository
@@ -62,6 +64,7 @@ class PhotoService:
         self._display_failures = display_failures or DisplayFailures()
         self._reference_fetcher = reference_fetcher
         self._prefetcher = prefetcher
+        self._repeat_window = repeat_window
 
     def get_photo_by_id(self, library_id: str, photo_id: str) -> Photo | None:
         """Return a readable photo in a library by its canonical ID."""
@@ -91,13 +94,23 @@ class PhotoService:
         is fetched from its provider outside the rotation lock when a fetcher is set; after
         one failed fetch, or while Apple is paused, only cached photos are picked. Returns
         None only if no photo can be served.
+
+        With a repeat window, a display that asks again within it gets the photo it was just
+        served, if that photo is still available and its JPEG still exists: no history, no
+        prefetch and no provider call (#177).
         """
 
         if self._display_images is None:
             raise RuntimeError("PhotoService was created without a display image cache.")
+        repeated = self._repeat(library_id, client_id)
+        if repeated is not None:
+            return repeated
         served = self._serve_next(
             library_id, client_id, self._display_images.get_or_create, skip_failed=True
         )
+        if served is not None and self._repeat_window is not None:
+            with _rotation_lock:
+                self._repeat_window.remember(library_id, client_id, served.photo.id, served.path)
         # After a reference photo, fetch this display's next one in the background (RM6b).
         # Only queues the job: no I/O and no waiting on the request thread.
         if (
@@ -108,6 +121,27 @@ class PhotoService:
         ):
             self._prefetcher.submit(client_id, lambda: self._predict_next(library_id, client_id))
         return served
+
+    def _repeat(self, library_id: str, client_id: str) -> DisplayImage | None:
+        """The photo just served to this display, if it may be served again (#177)."""
+
+        window = self._repeat_window
+        if window is None:
+            return None
+        with _rotation_lock:
+            recent = window.recent(library_id, client_id)
+            if recent is None or not recent.path.exists():
+                return None
+            photo = self._photo_repository.get_by_id(library_id, recent.photo_id)
+        if photo is None:
+            return None
+        _logger.debug(
+            "display repeat library=%s display_id=%s age_ms=%d",
+            library_id,
+            client_id,
+            recent.age_seconds * 1000,
+        )
+        return DisplayImage(photo=photo, path=recent.path)
 
     def _serve_next(
         self,

@@ -28,6 +28,7 @@ from frameflow.rotation import RotationEngine
 from frameflow.scanning import ScanScheduler, SyncState
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.services import PhotoService
+from frameflow.services.display_repeat import DisplayRepeatWindow
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ReferenceFetcher, get_apple_pause
@@ -85,6 +86,13 @@ def get_display_failures() -> DisplayFailures:
 
 
 @lru_cache
+def get_display_repeat_window() -> DisplayRepeatWindow:
+    """Return the shared in-memory window of the last photo served to each display (#177)."""
+
+    return DisplayRepeatWindow(get_settings().display_repeat_seconds)
+
+
+@lru_cache
 def get_request_budget() -> RequestBudget:
     """Return the shared Apple request budget (ADR-0014, RM7a), in memory."""
 
@@ -135,6 +143,7 @@ def get_photo_service() -> PhotoService:
         display_failures=get_display_failures(),
         reference_fetcher=get_reference_fetcher(),
         prefetcher=get_prefetcher(),
+        repeat_window=get_display_repeat_window(),
     )
 
 

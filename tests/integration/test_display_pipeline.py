@@ -27,6 +27,7 @@ from frameflow.providers.local import LocalFileProvider
 from frameflow.rotation import RotationEngine
 from frameflow.scanning import PhotoScanner, ScanScheduler, SyncState
 from frameflow.services import PhotoService, PhotoSynchronizer
+from frameflow.services.display_repeat import DisplayRepeatWindow
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.storage import PhotoRepository, initialize_database
 
@@ -160,6 +161,34 @@ def test_deleting_generated_files_only_costs_regeneration(pipeline: Pipeline) ->
     assert [r.headers["x-photo-id"] for r in second] == [r.headers["x-photo-id"] for r in first]
     assert [_jpeg_size(r.content) for r in second] == [_jpeg_size(r.content) for r in first]
     assert len(list(pipeline.generated.rglob("*.jpg"))) == 2
+
+
+def test_a_second_request_inside_the_repeat_window_gets_the_same_jpeg(
+    pipeline: Pipeline, tmp_path: Path
+) -> None:
+    # #177: a display that asks twice per refresh gets one photo and one history row.
+    Image.new("RGB", (640, 480), (1, 2, 3)).save(pipeline.library / "a.png")
+    Image.new("RGB", (640, 480), (4, 5, 6)).save(pipeline.library / "b.png")
+    pipeline.client.post("/sync")
+    database = initialize_database(tmp_path / "frameflow.db")
+    history = RotationHistoryRepository(database)
+    service = PhotoService(
+        photo_repository=PhotoRepository(database),
+        history_repository=history,
+        selection_service=PhotoSelectionService(RotationEngine()),
+        display_images=DisplayImageCache(root=pipeline.generated, max_edge=1920),
+        repeat_window=DisplayRepeatWindow(10),
+    )
+    app.dependency_overrides[get_photo_service] = lambda: service
+    try:
+        responses = [pipeline.client.get("/displays/kitchen/photo") for _ in range(2)]
+    finally:
+        database.close()
+
+    assert [r.status_code for r in responses] == [200, 200]
+    assert responses[0].content == responses[1].content
+    assert responses[0].headers["x-photo-id"] == responses[1].headers["x-photo-id"]
+    assert len(pipeline.history.recent_for_client("default", "kitchen")) == 1
 
 
 def test_missing_file_is_skipped_and_next_photo_served(pipeline: Pipeline) -> None:
