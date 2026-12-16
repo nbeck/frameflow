@@ -231,7 +231,7 @@ def test_checksum_change_deletes_cache(world: World) -> None:
 
     result = world.sync(FakeProvider([listing(asset("a1", checksum="sum-2"), asset("a2"))]))
 
-    assert result.updated == 2
+    assert result.updated == 1  # a2 is unchanged (#167)
     assert result.cache_files_deleted == 1
     assert not changed.exists()
     assert unchanged.exists()

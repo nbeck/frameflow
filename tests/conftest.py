@@ -16,10 +16,12 @@ from PIL import Image
 from frameflow.api.app import app
 from frameflow.api.dependencies import (
     get_auth_config,
+    get_database_connection,
     get_display_repository,
     get_library_repository,
     get_settings,
 )
+from frameflow.config.defaults import DEFAULT_DATABASE_PATH
 from frameflow.metadata import register_image_formats
 from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
 from frameflow.storage import DisplayRepository, LibraryRepository, initialize_database
@@ -28,6 +30,69 @@ HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
 CLOUDKIT_FIXTURES = Path(__file__).parent / "fixtures" / "cloudkit"
 SHAREDSTREAMS_FIXTURES = Path(__file__).parent / "fixtures" / "sharedstreams"
+
+
+_DEV_DATABASE_STATE = pytest.StashKey[int | None]()
+
+
+def _dev_database(session: pytest.Session) -> Path:
+    return session.config.rootpath / DEFAULT_DATABASE_PATH
+
+
+def _mtime_ns(path: Path) -> int | None:
+    return path.stat().st_mtime_ns if path.exists() else None
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Remember whether the default database existed before any test ran (#166)."""
+
+    session.config.stash[_DEV_DATABASE_STATE] = _mtime_ns(_dev_database(session))
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the run if tests created the default database; warn if they may have changed it.
+
+    _isolated_database_path keeps tests off it. A database that already existed can also be
+    written by a dev server or the CLI during the run, so a change to it only warns.
+    """
+
+    path = _dev_database(session)
+    before = session.config.stash.get(_DEV_DATABASE_STATE, None)
+    after = _mtime_ns(path)
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if before is None and after is not None:
+        message = f"FAILED: the test run created {path}; tests must use tmp_path databases"
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    elif before is not None and after != before:
+        message = f"WARNING: {path} changed during the test run (a test or another process)"
+    else:
+        return
+    if reporter is not None:
+        reporter.write_line(message, red=True, bold=True)
+    else:
+        print(message)
+
+
+def _close_cached_connection() -> None:
+    if get_database_connection.cache_info().currsize:
+        get_database_connection().close()
+    get_database_connection.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point the default database at tmp_path, never data/frameflow.db (#166, #124).
+
+    Settings built in tests read the environment too, so this also covers code that opens
+    settings.database_path itself. Tests that need a specific path still pass their own.
+    """
+
+    monkeypatch.setenv("FRAMEFLOW_DATABASE_PATH", str(tmp_path / "default.db"))
+    get_settings.cache_clear()
+    _close_cached_connection()
+    yield
+    _close_cached_connection()
+    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
