@@ -3,6 +3,8 @@
 The library is added through the CLI, polled by the real worker and served through the
 display route. The real provider factory builds the provider; only the HTTP transport is a
 fake, so no Apple call is made. Every token, guid, checksum and URL is synthetic.
+
+Every poll is one full listing: no request ever carries a streamCtag (ADR-0013).
 """
 
 import base64
@@ -47,7 +49,8 @@ SS_LINK = f"https://www.icloud.com/sharedalbum/#{SS_TOKEN}"
 COMPUTED_HOST = "p28-sharedstreams.icloud.com"  # what SS_TOKEN's partition characters name
 MOVED_HOST = "p42-sharedstreams.icloud.com"  # the host the "moved" fixture answers with
 LIBRARY = "streams"
-CTAG = "SYNTH-CTAG-0001"
+CTAG = "SYNTH-CTAG-0001"  # what a listing answers with; never stored, never sent
+NULL_CTAG = {"streamCtag": None}  # the only webstream body the provider may send
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 WEBSTREAM = "/sharedstreams/webstream"
 ASSET_URLS = "/sharedstreams/webasseturls"
@@ -123,6 +126,13 @@ class World:
 
     def stored_state(self) -> ReferenceState:
         return ReferenceState.from_json(self.library().provider_state)
+
+    def stream_bodies(self) -> list[dict[str, Any]]:
+        """The body of every webstream request made so far."""
+
+        paths = [urlsplit(request.url).path for request in self.transport.requests]
+        bodies = self.transport.bodies()
+        return [body for path, body in zip(paths, bodies, strict=True) if path.endswith(WEBSTREAM)]
 
     def guids(self) -> set[str]:
         rows = self.connection.execute(
@@ -215,8 +225,9 @@ def test_added_library_syncs_then_a_display_request_serves_and_caches(world: Wor
 
     assert world.guids() == {"SYNTH-GUID-0001"}
     assert world.hosts() == [COMPUTED_HOST]
-    assert world.transport.bodies() == [{"streamCtag": None}]  # the first poll lists in full
-    assert world.stored_state() == ReferenceState(partition_host=COMPUTED_HOST, sync_token=CTAG)
+    assert world.transport.bodies() == [NULL_CTAG]  # the first poll lists in full
+    assert world.stored_state() == ReferenceState(partition_host=COMPUTED_HOST)
+    assert CTAG not in (world.library().provider_state or "")  # the streamCtag is not stored
 
     world.script_fetch()
     photo_id = reference_photo_id("ss", LIBRARY, "SYNTH-GUID-0001")
@@ -248,31 +259,69 @@ def test_partition_move_is_persisted_and_used_by_later_calls(world: World) -> No
     assert world.stored_state().partition_host == MOVED_HOST
 
     # The next poll and a display fetch both start at the stored host: no second 330.
-    world.transport.add("POST", WEBSTREAM, ss_response("listing_unchanged"))
+    world.transport.add("POST", WEBSTREAM, ss_response(_listing()))
     assert world.poll() == "applied"
     world.script_fetch()
     assert world.show().status_code == 200
 
     assert world.hosts()[2:4] == [MOVED_HOST, MOVED_HOST]
     assert world.stored_state().partition_host == MOVED_HOST
+    assert world.stream_bodies() == [NULL_CTAG] * 3
 
 
-def test_unchanged_poll_is_one_small_request_and_changes_nothing(
+def test_second_poll_is_one_full_listing_and_changes_nothing(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     world.synced(photos=3)
     rows = world.photo_rows()
     state = world.stored_state()
-    world.transport.add("POST", WEBSTREAM, ss_response("listing_unchanged"))
+    world.transport.add("POST", WEBSTREAM, ss_response(_listing(photos=3)))
 
     with caplog.at_level(logging.INFO):
         assert world.poll() == "applied"
 
-    assert world.transport.bodies() == [{"streamCtag": None}, {"streamCtag": CTAG}]
+    assert world.transport.bodies() == [NULL_CTAG, NULL_CTAG]  # one request, no streamCtag
     assert world.photo_rows() == rows
     assert world.stored_state() == state
+    assert state.sync_token is None
     assert world.library().status == "ok"
-    assert "complete=False assets=0" in caplog.text
+    assert "complete=True assets=3" in caplog.text
+
+
+def test_a_streamctag_stored_by_an_earlier_build_is_never_sent_and_is_dropped(
+    world: World,
+) -> None:
+    world.synced()
+    # What the build before this fix left in the row: the listing's streamCtag as sync_token.
+    old = ReferenceState(partition_host=COMPUTED_HOST, sync_token=CTAG).to_json()
+    world.connection.execute("UPDATE libraries SET provider_state = ? WHERE id = ?", (old, LIBRARY))
+    world.connection.commit()
+    assert world.stored_state().sync_token == CTAG
+    world.transport.add("POST", WEBSTREAM, ss_response(_listing()))
+
+    assert world.poll() == "applied"
+
+    assert world.stream_bodies() == [NULL_CTAG] * 2
+    for request in world.transport.requests:
+        assert CTAG.encode() not in (request.body or b"")
+        assert CTAG not in request.url
+    assert world.stored_state() == ReferenceState(partition_host=COMPUTED_HOST)
+    assert CTAG not in (world.library().provider_state or "")
+
+
+def test_an_album_served_empty_is_held_and_removes_nothing(world: World) -> None:
+    # What an album looked like after a request that carried a streamCtag (ADR-0013): 200,
+    # no photos. It is a complete listing that would remove everything, so it is held.
+    world.synced(photos=3)
+    rows = world.photo_rows()
+    world.transport.add("POST", WEBSTREAM, ss_response("listing_empty"))
+
+    assert world.poll() == "held_anomaly"
+
+    library = world.library()
+    assert (library.status, library.status_detail) == ("degraded", "anomaly")
+    assert world.photo_rows() == rows
+    assert world.stream_bodies() == [NULL_CTAG] * 2
 
 
 def test_throttled_fetch_stores_the_pause(world: World) -> None:
@@ -306,7 +355,7 @@ def test_throttled_poll_pauses_and_marks_the_library(world: World) -> None:
     assert world.pause.active()
     assert ApplePauseStore(world.db_path).load() is not None
     assert world.guids() == {"SYNTH-GUID-0001"}
-    assert len(world.transport.requests) == 2  # the heavier full listing did not follow
+    assert len(world.transport.requests) == 2  # one request: a throttled listing is not retried
 
 
 def test_two_revoked_polls_purge_an_ss_library(world: World) -> None:
@@ -319,8 +368,7 @@ def test_two_revoked_polls_purge_an_ss_library(world: World) -> None:
     assert cache_folder.name == LIBRARY and cache_folder.is_dir()
     link = world.library().link_token_enc
 
-    # Each poll asks with the ctag, then in full; both answer 404 at the confirmed host.
-    world.transport.add("POST", WEBSTREAM, _not_found())
+    # Each poll is one full listing; it answers 404 at the confirmed host.
     world.transport.add("POST", WEBSTREAM, _not_found())
     assert world.poll() == "link_revoked"
 
@@ -330,7 +378,6 @@ def test_two_revoked_polls_purge_an_ss_library(world: World) -> None:
     assert cache_folder.is_dir()
 
     world.clock.t += REVOKE_CONFIRM_SECONDS
-    world.transport.add("POST", WEBSTREAM, _not_found())
     world.transport.add("POST", WEBSTREAM, _not_found())
     world.poll()
 
@@ -342,7 +389,8 @@ def test_two_revoked_polls_purge_an_ss_library(world: World) -> None:
     assert world.history() == []
     assert not cache_folder.exists()
     assert world.show().status_code == 503
-    assert world.hosts()[3:] == [COMPUTED_HOST] * 4
+    assert world.hosts()[3:] == [COMPUTED_HOST] * 2
+    assert world.stream_bodies() == [NULL_CTAG] * 3
 
 
 def test_revoke_status_at_unconfirmed_host_is_not_a_revoke(world: World) -> None:
@@ -364,14 +412,13 @@ def test_revoke_status_after_a_partition_move_is_not_a_revoke(world: World) -> N
     for _ in range(2):
         world.transport.add("POST", WEBSTREAM, ss_response("moved", status=330))
         world.transport.add("POST", WEBSTREAM, _not_found())
-        world.transport.add("POST", WEBSTREAM, _not_found())
         assert world.poll() == "failed"
         world.clock.t += REVOKE_CONFIRM_SECONDS
 
     assert world.library().status == "ok"
     assert world.guids() == {"SYNTH-GUID-0001"}
     assert world.stored_state().partition_host == COMPUTED_HOST  # a failed poll writes nothing
-    assert world.hosts()[1:4] == [COMPUTED_HOST, MOVED_HOST, MOVED_HOST]
+    assert world.hosts()[1:] == [COMPUTED_HOST, MOVED_HOST] * 2
 
 
 def test_mostly_replaced_listing_is_held_until_accept_sync(world: World) -> None:
@@ -383,9 +430,7 @@ def test_mostly_replaced_listing_is_held_until_accept_sync(world: World) -> None
     body = json.dumps(replaced)
 
     def script_changed_poll() -> None:
-        # The ctag request answers with photos, so the full listing follows.
-        world.transport.add("POST", WEBSTREAM, ss_response(json.loads(body)))
-        world.transport.add("POST", WEBSTREAM, ss_response(json.loads(body)))
+        world.transport.add("POST", WEBSTREAM, ss_response(json.loads(body)))  # one full listing
 
     script_changed_poll()
     assert world.poll() == "held_anomaly"
@@ -393,13 +438,13 @@ def test_mostly_replaced_listing_is_held_until_accept_sync(world: World) -> None
     library = world.library()
     assert (library.status, library.status_detail) == ("degraded", "anomaly")
     assert world.photo_rows() == rows
-    assert world.stored_state().sync_token == CTAG  # not advanced: the next poll asks again
 
     assert LibraryRepository(world.connection).accept_sync(LIBRARY)
     script_changed_poll()
     assert world.poll() == "applied"
 
     assert world.guids() == {"SYNTH-GUID-0001", "SYNTH-GUID-0004", "SYNTH-GUID-0005"}
-    assert world.stored_state().sync_token == "SYNTH-CTAG-0002"  # noqa: S105 - synthetic
+    assert world.stored_state() == ReferenceState(partition_host=COMPUTED_HOST)
+    assert world.stream_bodies() == [NULL_CTAG] * 3
     library = world.library()
     assert (library.status, library.status_detail) == ("ok", None)

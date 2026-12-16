@@ -8,10 +8,15 @@ Run by hand only; never by CI, pytest or an agent:
 It reads the album link at a hidden prompt (or from stdin when stdin is not a terminal) and
 refuses any argument except --probe-unknown-token. It writes no file.
 
-It lists the album three times (twice with a null streamCtag, once with the returned one),
-asks for one photo's asset URLs and downloads one derivative. The bytes are counted and
-dropped. With --probe-unknown-token it also sends one listing request for a random token of
-the same shape, to see what a link that belongs to no album answers.
+It lists the album twice, both times with a null streamCtag, asks for one photo's asset URLs
+and downloads one derivative. The bytes are counted and dropped. With --probe-unknown-token
+it also sends one listing request for a random token of the same shape, to see what a link
+that belongs to no album answers.
+
+It never sends a streamCtag. An earlier version made a third listing with the streamCtag the
+album returned; after that request the album was served empty to later requests until its
+owner turned sharing off and on in Photos (ADR-0013, "Never send a streamCtag"). Do not add
+that request back.
 
 It prints counts, yes/no answers, numbers and derivative size keys only. It never prints a
 name, caption, guid, checksum, host, URL, the token or any response text. On error it prints
@@ -372,8 +377,10 @@ class Check:
         )
         return self._send(self._api, request)
 
-    def _webstream(self, ctag: str | None) -> tuple[HttpResponse, int]:
-        return self._post("webstream", {"streamCtag": ctag}, self._token)
+    def _webstream(self) -> tuple[HttpResponse, int]:
+        # The streamCtag is always null and there is no way to pass one: a request that
+        # carried one left the album served empty (ADR-0013, "Never send a streamCtag").
+        return self._post("webstream", {"streamCtag": None}, self._token)
 
     def _moved_host(self, response: HttpResponse) -> str | None:
         host = (_json(response.body) or {}).get(MOVED_HOST_FIELD)
@@ -385,7 +392,7 @@ class Check:
     def first_listing(self) -> Summary | None:
         """Listing 1, following one 330. Prints the partition, answer and listing lines."""
 
-        response, elapsed = self._webstream(None)
+        response, elapsed = self._webstream()
         moved = response.status == MOVED_STATUS
         matches = "n/a"
         failure: CheckError | None = None
@@ -396,7 +403,7 @@ class Check:
                 failure = RedirectHostRefusedError(MOVED_STATUS)
             else:
                 self._host = host
-                response, elapsed = self._webstream(None)
+                response, elapsed = self._webstream()
                 if response.status == MOVED_STATUS:
                     failure = SecondRedirectError(MOVED_STATUS)
         body = _json(response.body) if response.status == 200 else None
@@ -416,26 +423,17 @@ class Check:
         print_summary(summary)
         return summary
 
-    def repeat_listings(self, first: Summary) -> None:
-        response, _ = self._webstream(None)
+    def repeat_listing(self, first: Summary) -> None:
+        """Listing 2, again with a null streamCtag. There is no listing 3 (ADR-0013)."""
+
+        response, _ = self._webstream()
         body = _json(response.body) if response.status == 200 else None
         second = Summary(body) if body is not None else None
         same = second is not None and second.guids == first.guids
         changed = second is not None and second.ctag != first.ctag
         print(f"listing 2 (streamCtag null): photoGuid set identical to listing 1: {yes(same)}")
+        # Compares the values two null-streamCtag listings returned. Neither is sent anywhere.
         print(f"streamCtag changed between listings: {yes(changed)}")
-        ctag = second.ctag if second is not None and second.ctag else first.ctag
-        if ctag is None:
-            print("listing 3 (returned streamCtag): skipped, no streamCtag returned")
-            return
-        response, _ = self._webstream(ctag)
-        body = _json(response.body) if response.status == 200 else None
-        entries = body.get("photos") if body is not None else None
-        count = len(entries) if isinstance(entries, list) else 0
-        print(
-            f"listing 3 (returned streamCtag): status {response.status}, photos {count},"
-            f" bytes {len(response.body)}"
-        )
 
     def fetch_one(self, target: Target) -> None:
         response, _ = self._post("webasseturls", {"photoGuids": [target.guid]}, self._token)
@@ -527,7 +525,7 @@ def run(token: str, probe: bool, api: Transport, download: Transport) -> int:
     try:
         summary = check.first_listing()
         if summary is not None:
-            check.repeat_listings(summary)
+            check.repeat_listing(summary)
             if summary.target is not None:
                 check.fetch_one(summary.target)
             else:

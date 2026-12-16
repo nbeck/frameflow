@@ -15,7 +15,7 @@ import math
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -48,6 +48,11 @@ LOGGER_NAME = "frameflow.providers.sharedstreams"
 # webstream only: a full listing of one real album took longer than REQUEST_TIMEOUT_SECONDS
 # (manual check, 2026-12-15). webasseturls and downloads keep REQUEST_TIMEOUT_SECONDS.
 LISTING_TIMEOUT_SECONDS = 60.0
+# The only webstream body this provider sends. Never send a streamCtag: after a request that
+# carried one, the album was served empty to later requests until its owner turned sharing
+# off and on (ADR-0013, "Never send a streamCtag"). The value a listing returns is never
+# read, stored or sent back.
+LISTING_BODY: dict[str, None] = {"streamCtag": None}
 DISPLAY_LONG_EDGE = 1920  # displays fit 1920 px
 ORIGINAL_TYPE = "public.jpeg"  # derivatives are JPEG; the value only labels the row
 VIDEO_TYPE = "video"
@@ -130,15 +135,14 @@ class SharedStreamsProvider:
     # --- public API ---
 
     def list_changes(self, state: ReferenceState) -> ReferenceListing:
-        """Return the album's photos, or an empty incomplete listing if nothing changed.
+        """Return every photo in the album: one full listing per call, always complete.
 
-        With a stored streamCtag (state.sync_token) the first request sends it. An answer
-        with no photos and the same streamCtag means "unchanged": the listing is empty and
-        incomplete, so nothing is removed. Every other answer falls back to a full listing
-        (streamCtag null, complete=True); "removed" only ever comes from that one.
+        The request body is always LISTING_BODY (streamCtag null). state.sync_token is
+        ignored, including a streamCtag an earlier build stored, and the returned state's
+        sync_token is always None, so no streamCtag can be sent back (ADR-0013).
 
-        LinkRevoked is raised only here, only for the full listing, and only when the answer
-        came from the host state.partition_host names (a host an earlier listing confirmed).
+        LinkRevoked is raised only here, and only when the answer came from the host
+        state.partition_host names (a host an earlier listing confirmed).
         """
 
         started = self._clock()
@@ -148,20 +152,7 @@ class SharedStreamsProvider:
         if confirmed is not None:
             self._host = confirmed
 
-        ctag = state.sync_token
-        if ctag and self._unchanged(ctag):
-            self._log_listing(False, 0, started)
-            return ReferenceListing(
-                assets=(),
-                removed=frozenset(),
-                complete=False,
-                state=replace(state, partition_host=self._host),
-                skipped_videos=0,
-                skipped_live_video_parts=0,
-                fingerprint_mismatches=0,
-            )
-
-        response = self._post("webstream", {"streamCtag": None}, timeout=LISTING_TIMEOUT_SECONDS)
+        response = self._post("webstream", LISTING_BODY, timeout=LISTING_TIMEOUT_SECONDS)
         if response.status != 200:
             revocable = confirmed is not None and self._host == confirmed and not self._moved
             raise self._status_error("webstream", response, revocable=revocable)
@@ -174,14 +165,12 @@ class SharedStreamsProvider:
             assets=assets,
             removed=frozenset(),
             complete=True,
-            state=ReferenceState(
-                partition_host=self._host, sync_token=_str(body.get("streamCtag"))
-            ),
+            state=ReferenceState(partition_host=self._host, sync_token=None),
             skipped_videos=self._counts.skipped_videos,
             skipped_live_video_parts=0,
             fingerprint_mismatches=0,
         )
-        self._log_listing(True, len(assets), started)
+        self._log_listing(len(assets), started)
         return listing
 
     def fetch_rendition(
@@ -236,23 +225,6 @@ class SharedStreamsProvider:
 
     # --- listing ---
 
-    def _unchanged(self, ctag: str) -> bool:
-        """Ask with the stored streamCtag. True only for no photos and the same streamCtag.
-
-        Throttling, a server error and a network failure are raised: a heavier request must
-        not follow them. Any other answer returns False, so the full listing decides.
-        """
-
-        response = self._post("webstream", {"streamCtag": ctag}, timeout=LISTING_TIMEOUT_SECONDS)
-        if response.status == 200:
-            body = _json_object(response.body)
-            if body is None:
-                return False
-            return body.get("photos") == [] and body.get("streamCtag") == ctag
-        if response.status == 429 or response.status >= 500:
-            raise self._status_error("webstream", response, revocable=False)
-        return False
-
     def _asset(self, entry: object) -> ReferenceAsset | None:
         """Build one asset from the named fields of a listing entry; nothing else is read."""
 
@@ -279,13 +251,12 @@ class SharedStreamsProvider:
             orientation=None,
         )
 
-    def _log_listing(self, complete: bool, assets: int, started: float) -> None:
+    def _log_listing(self, assets: int, started: float) -> None:
         self._log(
             logging.INFO,
-            "sharedstreams listing library=%s complete=%s assets=%d skipped_videos=%d "
+            "sharedstreams listing library=%s complete=True assets=%d skipped_videos=%d "
             "unusable=%d requests=%d elapsed_ms=%d",
             self.library_id,
-            complete,
             assets,
             self._counts.skipped_videos,
             self._counts.unusable,

@@ -18,9 +18,8 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   cannot be deleted).
 - Legacy shared albums (issue #157, ADR-0013 "Legacy provider `ss`"). `library add` now
   accepts an older `https://www.icloud.com/sharedalbum/#…` link and stores the library with
-  provider `ss`; the owner no longer has to upgrade the album. An unchanged album costs one
-  small request per poll; a changed album, and every album once a day, is listed in full.
-  Videos are skipped. A library keeps its provider: `set-link` refuses a link of the other
+  provider `ss`; the owner no longer has to upgrade the album. Every poll lists the album
+  in full with one request. Videos are skipped. A library keeps its provider: `set-link` refuses a link of the other
   form. No schema change.
 
 ### Changed
@@ -31,6 +30,12 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 
 ### Fixed
 
+- Legacy shared albums (`ss`) are no longer emptied by FrameFlow's own polls (issue #157).
+  FrameFlow sent a `streamCtag` to ask whether an album had changed. After such a request,
+  Apple served the album as empty until its owner turned sharing off and on. FrameFlow now
+  never sends a `streamCtag` and does not store one; a stored one from an earlier build is
+  ignored. Every poll is one full listing (about 15 to 25 seconds of Apple's server time).
+  See ADR-0013, "Never send a streamCtag".
 - Reference sync now removes a photo that was removed from a shared album. Apple keeps the
   removed photo's records in the listing with `isDeleted` or `isExpunged` set to 1; FrameFlow
   treated them as present. Flagged records now count as removed, in listings, lookups and
@@ -38,6 +43,10 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 
 ### Upgrade notes
 
+- **Legacy albums.** An album that already went empty stays empty after the upgrade. Upgrade
+  first, then ask the owner to turn sharing off and on in Photos; if that gives a new link,
+  run `library set-link`. Do not run `accept-sync` for it. Steps:
+  `docs/operations/reference-mode.md`, "A legacy album that went empty".
 - **Schema v7.** The first start on this version migrates the database from v6 to v7 and
   first writes a backup to `<database>.v6.bak`. To roll back, stop FrameFlow, restore that
   backup and run the previous image.
