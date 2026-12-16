@@ -88,6 +88,38 @@ def test_sync_marks_missing_photos_unavailable(tmp_path: Path) -> None:
         database.close()
 
 
+def test_sync_marks_a_missing_file_once_and_stays_quiet_after(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#168: the first scan without the file marks and logs it; later scans do neither."""
+
+    kept = tmp_path / "kept.jpg"
+    gone = tmp_path / "gone.jpg"
+    Image.new("RGB", (100, 50), color=(10, 10, 10)).save(kept)
+    Image.new("RGB", (100, 50), color=(200, 10, 10)).save(gone)
+    database = initialize_database(tmp_path / "frameflow.db")
+
+    try:
+        repository = PhotoRepository(database)
+        synchronizer = PhotoSynchronizer(
+            repository=repository, extractor=MetadataExtractor(), library_id="family"
+        )
+        synchronizer.sync([_make_candidate(kept), _make_candidate(gone)])
+        gone.unlink()
+        caplog.set_level("WARNING", logger="frameflow.scanning.synchronizer")
+
+        synchronizer.sync([_make_candidate(kept)])
+        first = [r.getMessage() for r in caplog.records]
+        caplog.clear()
+        synchronizer.sync([_make_candidate(kept)])
+
+        assert first == ["Marked 1 photo(s) as unavailable"]
+        assert caplog.records == []
+        assert [_file_name(p) for p in repository.list_all("family")] == ["kept.jpg"]
+    finally:
+        database.close()
+
+
 def test_sync_restores_photo_when_file_reappears(tmp_path: Path) -> None:
     image_path = tmp_path / "photo.jpg"
     Image.new("RGB", (100, 50)).save(image_path)

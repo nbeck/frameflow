@@ -192,6 +192,29 @@ def test_mark_unavailable_returns_actual_rows_updated(tmp_path: Path) -> None:
         database.close()
 
 
+def test_mark_unavailable_skips_rows_already_unavailable(tmp_path: Path) -> None:
+    """#168: a second call for the same missing path changes nothing."""
+
+    database = initialize_database(tmp_path / "frameflow.db")
+
+    try:
+        repository = PhotoRepository(database)
+        repository.upsert(_make_photo(1))
+        database.execute("UPDATE photos SET updated_at = '2000-01-01 00:00:00'")
+        database.commit()
+        path = {Path("/photos/photo-1.jpg")}
+        assert repository.mark_unavailable("family", path) == 1
+        database.execute("UPDATE photos SET updated_at = '2000-01-01 00:00:00'")
+        database.commit()
+
+        assert repository.mark_unavailable("family", path) == 0
+        assert database.execute("SELECT updated_at FROM photos").fetchone() == (
+            "2000-01-01 00:00:00",
+        )
+    finally:
+        database.close()
+
+
 def test_mark_unavailable_empty_set_returns_zero(tmp_path: Path) -> None:
     database = initialize_database(tmp_path / "frameflow.db")
 
@@ -453,7 +476,7 @@ def test_apply_update_keeps_date_and_flags_changed_renditions(tmp_path: Path) ->
             database, [_values("A"), _values("B", checksum="sum-2"), _values("C", tag="tag-2")]
         )
 
-        assert (result.inserted, result.updated) == (0, 3)
+        assert (result.inserted, result.updated) == (0, 2)  # A is unchanged
         assert set(result.stale_photo_ids) == {
             reference_photo_id("ck", "smiths", "B"),
             reference_photo_id("ck", "smiths", "C"),
@@ -467,6 +490,88 @@ def test_apply_update_keeps_date_and_flags_changed_renditions(tmp_path: Path) ->
             row.provider_asset_id: row for row in PhotoRepository(database).reference_rows("smiths")
         }
         assert (by_asset["B"].rendition_checksum, by_asset["C"].change_tag) == ("sum-2", "tag-2")
+    finally:
+        database.close()
+
+
+def _updated_at(database: sqlite3.Connection, asset: str) -> str:
+    row = database.execute(
+        "SELECT updated_at FROM photos WHERE provider_asset_id = ?", (asset,)
+    ).fetchone()
+    return str(row[0])
+
+
+def test_apply_unchanged_resync_updates_nothing(tmp_path: Path) -> None:
+    """#167: an unchanged listing counts 0 updated and writes no row."""
+
+    database = _reference_db(tmp_path)
+    taken = datetime(2025, 7, 4, tzinfo=UTC)
+    try:
+        _apply(database, [_values("A", modified_at=taken), _values("B")])
+        database.execute("UPDATE photos SET updated_at = '2000-01-01 00:00:00'")
+        database.commit()
+
+        # B's missing date keeps the stored one, so it is unchanged too.
+        result = _apply(database, [_values("A", modified_at=taken), _values("B")])
+
+        assert (result.inserted, result.updated, result.reappeared) == (0, 0, 0)
+        assert result.stale_photo_ids == ()
+        assert {_updated_at(database, a) for a in ("A", "B")} == {"2000-01-01 00:00:00"}
+    finally:
+        database.close()
+
+
+def test_apply_changed_checksum_counts_one_updated(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        _apply(database, [_values("A"), _values("B")])
+
+        result = _apply(database, [_values("A", checksum="sum-2"), _values("B")])
+
+        assert (result.inserted, result.updated, result.reappeared) == (0, 1, 0)
+        assert result.stale_photo_ids == (reference_photo_id("ck", "smiths", "A"),)
+    finally:
+        database.close()
+
+
+def test_apply_changed_size_counts_updated_but_not_stale(tmp_path: Path) -> None:
+    database = _reference_db(tmp_path)
+    try:
+        _apply(database, [_values("A")])
+        resized = ReferencePhotoValues(
+            provider_asset_id="A",
+            file_size=2000,
+            width=4032,
+            height=3024,
+            image_format="JPEG",
+            modified_at=None,
+            rendition_checksum="sum-1",
+            change_tag="tag-1",
+        )
+
+        result = _apply(database, [resized])
+
+        assert (result.updated, result.stale_photo_ids) == (1, ())
+        assert database.execute("SELECT file_size FROM photos").fetchone() == (2000,)
+    finally:
+        database.close()
+
+
+def test_apply_reappeared_counts_back_not_updated(tmp_path: Path) -> None:
+    """#167: a photo that comes back is 1 back and 0 updated, even if it also changed."""
+
+    database = _reference_db(tmp_path)
+    photo_id = reference_photo_id("ck", "smiths", "A")
+    try:
+        _apply(database, [_values("A")])
+        _ref_display(database, photo_id)
+        _apply(database, [], {"A"})
+
+        result = _apply(database, [_values("A", checksum="sum-2")])
+
+        assert (result.reappeared, result.updated, result.inserted) == (1, 0, 0)
+        [row] = PhotoRepository(database).reference_rows("smiths")
+        assert row.available and row.rendition_checksum == "sum-2"
     finally:
         database.close()
 
@@ -525,7 +630,7 @@ def test_apply_ignores_removal_of_an_asset_that_is_also_present(tmp_path: Path) 
 
         result = _apply(database, [_values("A")], {"A"})
 
-        assert (result.updated, result.removed_kept, result.removed_deleted) == (1, 0, 0)
+        assert (result.updated, result.removed_kept, result.removed_deleted) == (0, 0, 0)
         assert [row.available for row in PhotoRepository(database).reference_rows("smiths")] == [
             True
         ]
@@ -543,7 +648,7 @@ def test_apply_reappearing_asset_keeps_its_history(tmp_path: Path) -> None:
 
         result = _apply(database, [_values("A")])
 
-        assert (result.reappeared, result.updated, result.inserted) == (1, 1, 0)
+        assert (result.reappeared, result.updated, result.inserted) == (1, 0, 0)
         [row] = PhotoRepository(database).reference_rows("smiths")
         assert row.photo_id == photo_id and row.available and row.has_history
     finally:

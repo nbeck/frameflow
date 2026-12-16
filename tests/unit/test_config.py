@@ -15,7 +15,9 @@ from frameflow.config import (
 )
 
 
-def test_default_settings() -> None:
+def test_default_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # conftest points FRAMEFLOW_DATABASE_PATH at tmp_path; this test checks the default.
+    monkeypatch.delenv("FRAMEFLOW_DATABASE_PATH")
     settings = Settings()
 
     assert settings.environment == "development"

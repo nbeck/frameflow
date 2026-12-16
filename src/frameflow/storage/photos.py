@@ -252,8 +252,10 @@ class PhotoRepository:
         Rows are matched by (library_id, provider_asset_id) (ADR-0013, rule 4):
 
         - A present asset with no row is inserted with ID reference_photo_id(...), available.
-        - A present asset with a row is updated and made available again if it was not. If
-          its rendition checksum or change tag changed, its ID is returned as stale.
+        - A present asset with a row is made available again if it was not (counted as
+          reappeared, never as updated). An available row is written only when a stored
+          value changed (counted as updated). If its rendition checksum or change tag
+          changed, its ID is returned as stale.
         - A removed asset's available row is set unavailable if it has display history, and
           deleted otherwise (rule 5). Its ID is returned as stale. An asset that is also
           present, an unknown asset and an already unavailable row are left alone.
@@ -324,7 +326,17 @@ class PhotoRepository:
                     inserted += 1
                     continue
 
-                connection.execute(
+                stored_values = (
+                    values.file_size,
+                    values.width,
+                    values.height,
+                    values.image_format,
+                    modified_at,
+                    values.rendition_checksum,
+                    values.change_tag,
+                )
+                # Written only when it reappears or a stored value changed (#167).
+                cursor = connection.execute(
                     """
                     UPDATE photos
                     SET
@@ -338,21 +350,23 @@ class PhotoRepository:
                         available = 1,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE content_hash = ?
+                      AND (
+                        available = 0
+                        OR file_size IS NOT ?
+                        OR width IS NOT ?
+                        OR height IS NOT ?
+                        OR image_format IS NOT ?
+                        OR modified_at IS NOT COALESCE(?, modified_at)
+                        OR rendition_checksum IS NOT ?
+                        OR change_tag IS NOT ?
+                      )
                     """,
-                    (
-                        values.file_size,
-                        values.width,
-                        values.height,
-                        values.image_format,
-                        modified_at,
-                        values.rendition_checksum,
-                        values.change_tag,
-                        row.photo_id,
-                    ),
+                    (*stored_values, row.photo_id, *stored_values),
                 )
-                updated += 1
                 if not row.available:
                     reappeared += 1
+                elif cursor.rowcount:
+                    updated += 1
                 if (row.rendition_checksum, row.change_tag) != (
                     values.rendition_checksum,
                     values.change_tag,
@@ -435,9 +449,9 @@ class PhotoRepository:
         return {Path(str(row[0])) for row in rows}
 
     def mark_unavailable(self, library_id: str, paths: set[Path]) -> int:
-        """Mark the library's photos at the given paths as unavailable.
+        """Mark the library's available photos at the given paths as unavailable.
 
-        Returns the number of records updated.
+        Rows already unavailable are left alone. Returns the number of rows changed.
         """
 
         if not paths:
@@ -448,7 +462,7 @@ class PhotoRepository:
             cursor = self._connection.execute(
                 "UPDATE photos"
                 " SET available = 0, updated_at = CURRENT_TIMESTAMP"
-                " WHERE library_id = ? AND source_path = ?",
+                " WHERE library_id = ? AND source_path = ? AND available = 1",
                 (library_id, str(path)),
             )
             updated += cursor.rowcount

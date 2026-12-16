@@ -101,9 +101,10 @@ class PhotoSynchronizer:
                 )
 
         missing_paths = self._repository.list_paths(self._library_id) - current_paths
-        self._repository.mark_unavailable(self._library_id, missing_paths)
-        if missing_paths:
-            _logger.warning("Marked %d photo(s) as unavailable", len(missing_paths))
+        # Only rows that change from available count, so a file still missing is quiet (#168).
+        marked = self._repository.mark_unavailable(self._library_id, missing_paths)
+        if marked:
+            _logger.warning("Marked %d photo(s) as unavailable", marked)
 
         return SyncResult(
             processed=processed,
