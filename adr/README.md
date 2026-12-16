@@ -18,7 +18,8 @@ Use `0000-template.md` for new decisions.
 | [0008](0008-docker-first-deployment.md) | Docker-first deployment | Accepted |
 | [0009](0009-documentation-before-implementation.md) | Documentation before implementation | Accepted |
 | [0010](0010-display-client-architecture.md) | Display Client Architecture | Accepted; amended by ADR-0011 |
-| [0011](0011-display-and-admin-tokens.md) | Display and Admin Tokens | Accepted; amended by ADR-0014 |
+| [0011](0011-display-and-admin-tokens.md) | Display and Admin Tokens | Accepted; amended by ADR-0014 and ADR-0015 |
 | [0012](0012-photo-identity-is-content.md) | Photo Identity Is Content; a Path Is Where a Photo Currently Lives | Accepted; amended by ADR-0013 |
 | [0013](0013-provider-scoped-photo-identity.md) | Provider-Scoped Photo Identity | Accepted (2026-12-05) |
-| [0014](0014-multi-library-hosting.md) | Multi-Library Hosting for Family and Friends | Accepted (2026-12-05) |
+| [0014](0014-multi-library-hosting.md) | Multi-Library Hosting for Family and Friends | Accepted; amended by ADR-0015 |
+| [0015](0015-operator-admin-page.md) | Operator Admin Page Behind Cloudflare Access | Accepted (2026-12-16) |
