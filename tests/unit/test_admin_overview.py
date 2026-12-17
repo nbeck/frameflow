@@ -23,6 +23,8 @@ from frameflow.domain import Library
 from frameflow.services.reference_fetch import get_apple_pause
 from frameflow.storage.displays import DisplayRow
 
+ADMIN_SCRIPT = re.compile(r'<script src="/admin/static/admin\.js\?v=[^"]+" defer></script>')
+
 pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 12, 16, 18, 0, tzinfo=UTC)
@@ -217,7 +219,8 @@ def test_new_pages_have_no_inline_script_or_style(
     admin_page: Any, admin_data: Any, kitchen: None, client: TestClient
 ) -> None:
     for path in PAGES:
-        lowered = _get(client, admin_page, path).lower()
+        # The one external script (Copy button, AD2b) is allowed; nothing inline.
+        lowered = ADMIN_SCRIPT.sub("", _get(client, admin_page, path).lower(), count=1)
         assert "<script" not in lowered, path
         assert "<style" not in lowered, path
         assert " style=" not in lowered, path

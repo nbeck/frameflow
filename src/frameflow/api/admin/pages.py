@@ -8,7 +8,14 @@ from pydantic import SecretStr
 
 from frameflow.api.admin.timefmt import format_duration, format_time
 from frameflow.api.schemas import LibrarySummary
-from frameflow.config import ConfigurationError, Settings, link_key, parse_display_tokens
+from frameflow.config import (
+    ConfigurationError,
+    Settings,
+    link_key,
+    parse_display_tokens,
+    public_base_url,
+    public_base_url_malformed,
+)
 from frameflow.config.loader import normalize_email
 from frameflow.domain import Library
 from frameflow.services.reference_synchronizer import ANOMALY
@@ -151,9 +158,19 @@ def settings_groups(settings: Settings) -> tuple[SettingGroup, ...]:
                 ),
                 row("Access AUD tag", "access_aud", _secret_value(settings.access_aud)),
                 row("Admin emails", "admin_emails", _admin_emails_value(settings)),
+                row("Public base URL", "public_base_url", _public_base_url_value(settings)),
             ),
         ),
     )
+
+
+def _public_base_url_value(settings: Settings) -> str:
+    """Not a secret: the value, "not set", or "invalid (ignored)" (AD2b)."""
+
+    base = public_base_url(settings)
+    if base is not None:
+        return base
+    return "invalid (ignored)" if public_base_url_malformed(settings) else NOT_SET
 
 
 # --- Overview, Libraries and Displays (AD1b) ---------------------------------------------
@@ -194,6 +211,7 @@ class DisplayView:
     last_served: str
     created: str
     not_seen: bool
+    url_stored: bool = False
 
 
 @dataclass(frozen=True)
@@ -299,7 +317,9 @@ def display_views(
 
     names = {library.id: library.name for library in libraries}
 
-    def view(display_id: str, library_id: str, source: str, created: str) -> DisplayView:
+    def view(
+        display_id: str, library_id: str, source: str, created: str, url_stored: bool = False
+    ) -> DisplayView:
         seen = last_seen.get(display_id)
         if seen is not None and seen.tzinfo is None:
             seen = seen.replace(tzinfo=UTC)
@@ -311,6 +331,7 @@ def display_views(
             last_served=when(seen, now),
             created=created,
             not_seen=seen is None or now - seen > NOT_SEEN_AFTER,
+            url_stored=url_stored,
         )
 
     views = [view(display_id, DEFAULT_LIBRARY_ID, SOURCE_ENV, DASH) for display_id in env_ids]
@@ -322,6 +343,7 @@ def display_views(
                 row.library_id,
                 SOURCE_TABLE,
                 format_time(created) if created else DASH,
+                row.url_stored,
             )
         )
     return tuple(views)

@@ -394,3 +394,132 @@ td .env {
     border-top: 0;
   }
 }
+
+/* Display actions (AD2b): forms, notices, the URL field. */
+
+.panel {
+  padding: 20px;
+}
+
+.panel h2 {
+  margin-top: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 16px 0 0;
+}
+
+.panel > .actions:first-child {
+  margin-top: 0;
+}
+
+.button {
+  border: 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.button.quiet {
+  background: var(--chip);
+  color: var(--text);
+}
+
+.button.danger {
+  background: var(--caution);
+  color: var(--on-accent);
+}
+
+.button[hidden] {
+  display: none;
+}
+
+.notice {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-left: 3px solid var(--line);
+  background: var(--chip);
+  border-radius: 6px;
+  font-family: var(--font-control);
+  font-size: 14px;
+  max-width: 70ch;
+}
+
+.notice.caution,
+.notice.error {
+  border-left-color: var(--caution);
+}
+
+.notice.ok {
+  border-left-color: var(--mark);
+}
+
+.field-label {
+  display: block;
+  margin: 16px 0 6px;
+  font-family: var(--font-control);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.field-label:first-child {
+  margin-top: 0;
+}
+
+.field,
+.url {
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-control);
+  font-size: 14px;
+}
+
+.field {
+  width: 100%;
+  max-width: 420px;
+}
+
+.url-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.url {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-family: var(--font-control);
+  font-size: 13px;
+}
+
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  font-family: var(--font-control);
+  font-size: 14px;
+}
+
+.steps li {
+  padding: 4px 0;
+}
+
+@media (max-width: 860px) {
+  .url-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

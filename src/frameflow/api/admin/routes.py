@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The /admin router (ADR-0015): Access-protected, read-only pages and their static files."""
+"""The /admin router (ADR-0015): Access-protected pages, display actions and static files.
 
+The display actions (AD2b) are the only writes. Every POST needs the CSRF field; every write
+takes the shared write lock; each action logs one `admin_action` audit line with the
+operator's email, IDs and outcome, never a token, digest, ciphertext or JWT.
+"""
+
+import re
+import sqlite3
 import time
 from datetime import UTC, datetime
 from importlib import resources
@@ -8,7 +15,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -16,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from frameflow import __version__
 from frameflow.api.admin.pages import (
     NOT_SEEN_AFTER,
+    SOURCE_TABLE,
     display_counts,
     display_views,
     library_detail,
@@ -23,12 +31,13 @@ from frameflow.api.admin.pages import (
     overview,
     settings_groups,
 )
-from frameflow.api.admin.security import AdminHeadersMiddleware
+from frameflow.api.admin.security import AdminHeadersMiddleware, csrf_token, verify_csrf
 from frameflow.api.admin.timefmt import format_duration, format_time
 from frameflow.api.dependencies import (
     AuthConfig,
     get_admin_page_settings,
     get_auth_config,
+    get_database_connection,
     get_display_failures,
     get_display_image_cache,
     get_display_repository,
@@ -39,14 +48,30 @@ from frameflow.api.dependencies import (
     get_settings,
     require_admin_identity,
 )
-from frameflow.config import Settings
+from frameflow.config import Settings, admin_token, link_key, public_base_url
+from frameflow.config.loader import DISPLAY_ID_PATTERN
 from frameflow.derivatives import DisplayFailures, DisplayImageCache
 from frameflow.history import RotationHistoryRepository
+from frameflow.infrastructure.logging import get_logger
 from frameflow.security.access_jwt import AccessDeniedError, AdminIdentity
+from frameflow.security.link_crypto import LinkCipher, cipher_from_key
+from frameflow.security.stored_links import stored_key_version
+from frameflow.services.displays import (
+    DisplayError,
+    NoSuchDisplayError,
+    StoredUrlUnreadableError,
+    add_display,
+    display_url,
+    make_new_url,
+    remove_display,
+    stored_token,
+)
+from frameflow.services.photo_service import write_lock
 from frameflow.services.reference_fetch import ApplePause, get_apple_pause
 from frameflow.services.request_budget import RequestBudget
 from frameflow.services.status import library_summaries
-from frameflow.storage import DisplayRepository, LibraryRepository
+from frameflow.storage import DEFAULT_LIBRARY_ID, DisplayRepository, LibraryRepository
+from frameflow.storage.displays import DisplayRow
 from frameflow.storage.schema import SCHEMA_VERSION
 from frameflow.workers.reference_sync import ReferenceSyncState
 
@@ -55,6 +80,7 @@ STATIC_CACHE_CONTROL = "private, max-age=604800"
 # The only files /admin/static serves; anything else is 404.
 STATIC_FILES = {
     "admin.css": "text/css; charset=utf-8",
+    "admin.js": "text/javascript; charset=utf-8",
     "fonts/figtree-semibold.woff2": "font/woff2",
     "fonts/charis-regular.woff2": "font/woff2",
     "fonts/nunito-wght.ttf": "font/ttf",
@@ -104,7 +130,12 @@ def _footer(request: Request) -> dict[str, str | int | None]:
 
 
 def _render(
-    request: Request, identity: AdminIdentity, name: str, section: str, **context: object
+    request: Request,
+    identity: AdminIdentity,
+    name: str,
+    section: str,
+    status_code: int = 200,
+    **context: object,
 ) -> Response:
     return templates.TemplateResponse(
         request,
@@ -115,8 +146,10 @@ def _render(
             "section": section,
             "static_version": __version__,
             "footer": _footer(request),
+            "csrf": csrf_token(identity.sub),
             **context,
         },
+        status_code=status_code,
     )
 
 
@@ -204,8 +237,398 @@ def admin_library(
 
 
 @router.get("/displays")
-def admin_displays(request: Request, identity: Identity, data: Data) -> Response:
-    return _render(request, identity, "displays.html", "displays", displays=data.displays)
+def admin_displays(
+    request: Request, identity: Identity, data: Data, removed: str | None = None
+) -> Response:
+    # The notice names only an ID that could be a display; anything else is dropped.
+    notice = removed if removed is not None and _valid_display_id(removed) else None
+    return _render(
+        request, identity, "displays.html", "displays", displays=data.displays, removed=notice
+    )
+
+
+# --- Display actions (AD2b, ADR-0015) ---------------------------------------------------
+#
+# Declared before /displays/{display_id} so /displays/new is never read as a display ID.
+
+_audit_logger = get_logger("frameflow.api.admin")
+# A Host header good enough to build a URL from; anything else gets the placeholder.
+_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+PLACEHOLDER_BASE = "https://<your-host>"
+NO_KEY = "FRAMEFLOW_LINK_KEY is not set, so display URLs cannot be stored or shown."
+NOT_STORED = "URL not stored. Make a new URL to store it."
+UNREADABLE = "The stored URL could not be read. Make a new URL to replace it."
+DB_BUSY = "The database is busy. Nothing was changed; try again."
+ID_RULE = "Display ID: 1-64 letters, numbers, - and _ (for example grandma-kitchen)."
+CHOOSE_LIBRARY = "Choose an iCloud album library."
+MISMATCH = "The ID did not match; nothing was removed."
+Connection = Annotated[sqlite3.Connection, Depends(get_database_connection)]
+Config = Annotated[Settings, Depends(get_settings)]
+Auth = Annotated[AuthConfig, Depends(get_auth_config)]
+
+
+class FormExpiredError(Exception):
+    """A POST without this process's CSRF token for the signed-in subject."""
+
+    def __init__(self, identity: AdminIdentity, back: str) -> None:
+        super().__init__("form expired")
+        self.identity = identity
+        self.back = back
+
+
+def _valid_display_id(value: str) -> bool:
+    return DISPLAY_ID_PATTERN.fullmatch(value) is not None
+
+
+async def require_csrf(request: Request, identity: Identity) -> dict[str, str]:
+    """Read the form and check its csrf field; return the other text fields.
+
+    Failure raises FormExpiredError (403 page). The field value is never logged.
+    """
+
+    form = await request.form()
+    token = form.get("csrf")
+    if not isinstance(token, str) or not verify_csrf(identity.sub, token):
+        display_id = request.path_params.get("display_id")
+        back = (
+            f"/admin/displays/{display_id}"
+            if isinstance(display_id, str) and _valid_display_id(display_id)
+            else "/admin/displays"
+        )
+        raise FormExpiredError(identity, back)
+    return {name: value for name, value in form.items() if isinstance(value, str)}
+
+
+Form = Annotated[dict[str, str], Depends(require_csrf)]
+
+
+def _audit(
+    identity: AdminIdentity, action: str, library_id: str, display_id: str, outcome: str
+) -> None:
+    """One INFO line per action. IDs reach here validated, so they cannot break the line."""
+
+    _audit_logger.info(
+        "admin_action: email=%s action=%s library_id=%s display_id=%s outcome=%s",
+        identity.email,
+        action,
+        library_id,
+        display_id,
+        outcome,
+    )
+
+
+def _base_url(request: Request, settings: Settings) -> tuple[str, bool]:
+    """The start of a shown URL, and whether it came from FRAMEFLOW_PUBLIC_BASE_URL."""
+
+    configured = public_base_url(settings)
+    if configured is not None:
+        return configured, True
+    host = request.headers.get("host", "")
+    return (f"https://{host}" if _HOST.fullmatch(host) else PLACEHOLDER_BASE), False
+
+
+def _table_display(
+    connection: sqlite3.Connection, auth: AuthConfig, display_id: str
+) -> DisplayRow | None:
+    """The table display for an action route, or None (env, unknown or malformed: 404)."""
+
+    if not _valid_display_id(display_id) or display_id in auth.display_tokens:
+        return None
+    return DisplayRepository(connection).get(display_id)
+
+
+def _not_found(identity: AdminIdentity, action: str, display_id: str) -> StarletteHTTPException:
+    _audit(identity, action, "-", display_id if _valid_display_id(display_id) else "-", "not_found")
+    return StarletteHTTPException(status_code=404)
+
+
+def _write_cipher(settings: Settings, connection: sqlite3.Connection) -> LinkCipher | None:
+    """A cipher that writes at the stored key version, or None when there is no key."""
+
+    key = link_key(settings)
+    return None if key is None else cipher_from_key(key, stored_key_version(connection))
+
+
+def _message(
+    request: Request,
+    identity: AdminIdentity,
+    status_code: int,
+    title: str,
+    text: str,
+    display_id: str,
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "display_message.html",
+        "displays",
+        status_code=status_code,
+        heading=title,
+        text=text,
+        display_id=display_id,
+    )
+
+
+def _url_page(
+    request: Request,
+    identity: AdminIdentity,
+    settings: Settings,
+    display_id: str,
+    token: str,
+    notice: str | None,
+) -> Response:
+    base, configured = _base_url(request, settings)
+    return _render(
+        request,
+        identity,
+        "display_url.html",
+        "displays",
+        display_id=display_id,
+        url=display_url(base, display_id, token),
+        base_configured=configured,
+        notice=notice,
+    )
+
+
+def _reference_libraries(libraries: LibraryRepository) -> list[tuple[str, str]]:
+    return [(row.id, row.name) for row in libraries.list() if row.id != DEFAULT_LIBRARY_ID]
+
+
+def _add_form(
+    request: Request,
+    identity: AdminIdentity,
+    libraries: LibraryRepository,
+    status_code: int = 200,
+    error: str | None = None,
+    display_id: str = "",
+    library_id: str = "",
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "display_new.html",
+        "displays",
+        status_code=status_code,
+        libraries=_reference_libraries(libraries),
+        error=error,
+        entered_id=display_id,
+        entered_library=library_id,
+    )
+
+
+@router.get("/displays/new")
+def admin_display_new(
+    request: Request,
+    identity: Identity,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+) -> Response:
+    return _add_form(request, identity, libraries)
+
+
+@router.post("/displays/new")
+def admin_display_add(
+    request: Request,
+    identity: Identity,
+    form: Form,
+    connection: Connection,
+    settings: Config,
+    auth: Auth,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+) -> Response:
+    display_id = form.get("display_id", "").strip()
+    library_id = form.get("library_id", "")
+    choices = {library for library, _name in _reference_libraries(libraries)}
+    shown_id = display_id if _valid_display_id(display_id) else "-"
+    shown_library = library_id if library_id in choices else "-"
+
+    def refuse(status_code: int, error: str, outcome: str = "refused") -> Response:
+        _audit(identity, "add_display", shown_library, shown_id, outcome)
+        # The entered ID goes back into the field (escaped), so a typo can be fixed.
+        return _add_form(
+            request, identity, libraries, status_code, error, display_id[:64], library_id
+        )
+
+    if not _valid_display_id(display_id):
+        return refuse(400, ID_RULE)
+    if library_id not in choices:
+        return refuse(400, CHOOSE_LIBRARY)
+    cipher = _write_cipher(settings, connection)
+    if cipher is None:
+        return refuse(503, NO_KEY)
+    try:
+        with write_lock:
+            token = add_display(
+                connection,
+                cipher,
+                display_id,
+                library_id,
+                env_tokens=dict(auth.display_tokens),
+                admin_token=admin_token(settings),
+            )
+    except DisplayError as exc:
+        return refuse(400, f"{str(exc)[:1].upper()}{str(exc)[1:]}.")
+    except sqlite3.Error:
+        return refuse(503, DB_BUSY, "error")
+    _audit(identity, "add_display", library_id, display_id, "ok")
+    return _url_page(
+        request,
+        identity,
+        settings,
+        display_id,
+        token,
+        f"Display {display_id} added. Paste this URL into DAKboard.",
+    )
+
+
+@router.post("/displays/{display_id}/url")
+def admin_display_show_url(
+    request: Request,
+    identity: Identity,
+    _form: Form,
+    connection: Connection,
+    settings: Config,
+    auth: Auth,
+    display_id: str,
+) -> Response:
+    display = _table_display(connection, auth, display_id)
+    if display is None:
+        raise _not_found(identity, "show_url", display_id)
+    library_id = display.library_id
+    key = link_key(settings)
+    if key is None:
+        _audit(identity, "show_url", library_id, display_id, "refused")
+        return _message(request, identity, 503, f"Display URL for {display_id}", NO_KEY, display_id)
+    try:
+        token = stored_token(connection, cipher_from_key(key), display_id)
+    except NoSuchDisplayError:
+        raise _not_found(identity, "show_url", display_id) from None
+    except StoredUrlUnreadableError:
+        _audit(identity, "show_url", library_id, display_id, "error")
+        return _message(
+            request, identity, 409, f"Display URL for {display_id}", UNREADABLE, display_id
+        )
+    if token is None:
+        _audit(identity, "show_url", library_id, display_id, "refused")
+        return _message(
+            request, identity, 409, f"Display URL for {display_id}", NOT_STORED, display_id
+        )
+    _audit(identity, "show_url", library_id, display_id, "ok")
+    return _url_page(request, identity, settings, display_id, token, None)
+
+
+@router.get("/displays/{display_id}/new-url")
+def admin_display_new_url_confirm(
+    request: Request, identity: Identity, connection: Connection, auth: Auth, display_id: str
+) -> Response:
+    display = _table_display(connection, auth, display_id)
+    if display is None:
+        raise StarletteHTTPException(status_code=404)
+    return _render(
+        request,
+        identity,
+        "display_new_url.html",
+        "displays",
+        display_id=display_id,
+        url_stored=display.url_stored,
+    )
+
+
+@router.post("/displays/{display_id}/new-url")
+def admin_display_new_url(
+    request: Request,
+    identity: Identity,
+    _form: Form,
+    connection: Connection,
+    settings: Config,
+    auth: Auth,
+    display_id: str,
+) -> Response:
+    display = _table_display(connection, auth, display_id)
+    if display is None:
+        raise _not_found(identity, "new_url", display_id)
+    library_id = display.library_id
+    cipher = _write_cipher(settings, connection)
+    if cipher is None:
+        _audit(identity, "new_url", library_id, display_id, "refused")
+        return _message(request, identity, 503, f"New URL for {display_id}", NO_KEY, display_id)
+    try:
+        with write_lock:
+            token = make_new_url(
+                connection,
+                cipher,
+                display_id,
+                env_tokens=dict(auth.display_tokens),
+                admin_token=admin_token(settings),
+            )
+    except NoSuchDisplayError:
+        raise _not_found(identity, "new_url", display_id) from None
+    except (DisplayError, sqlite3.Error):
+        _audit(identity, "new_url", library_id, display_id, "error")
+        return _message(request, identity, 503, f"New URL for {display_id}", DB_BUSY, display_id)
+    _audit(identity, "new_url", library_id, display_id, "ok")
+    return _url_page(
+        request,
+        identity,
+        settings,
+        display_id,
+        token,
+        "The old URL has stopped working. Paste this one into DAKboard.",
+    )
+
+
+def _remove_page(
+    request: Request,
+    identity: AdminIdentity,
+    display_id: str,
+    status_code: int = 200,
+    error: str | None = None,
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "display_remove.html",
+        "displays",
+        status_code=status_code,
+        display_id=display_id,
+        error=error,
+    )
+
+
+@router.get("/displays/{display_id}/remove")
+def admin_display_remove_confirm(
+    request: Request, identity: Identity, connection: Connection, auth: Auth, display_id: str
+) -> Response:
+    if _table_display(connection, auth, display_id) is None:
+        raise StarletteHTTPException(status_code=404)
+    return _remove_page(request, identity, display_id)
+
+
+@router.post("/displays/{display_id}/remove")
+def admin_display_remove(
+    request: Request,
+    identity: Identity,
+    form: Form,
+    connection: Connection,
+    auth: Auth,
+    display_id: str,
+) -> Response:
+    display = _table_display(connection, auth, display_id)
+    if display is None:
+        raise _not_found(identity, "remove_display", display_id)
+    library_id = display.library_id
+    if form.get("confirm", "").strip() != display_id:
+        _audit(identity, "remove_display", library_id, display_id, "refused")
+        return _remove_page(request, identity, display_id, 400, MISMATCH)
+    try:
+        with write_lock:
+            remove_display(connection, display_id)
+    except NoSuchDisplayError:
+        raise _not_found(identity, "remove_display", display_id) from None
+    except sqlite3.Error:
+        _audit(identity, "remove_display", library_id, display_id, "error")
+        return _remove_page(request, identity, display_id, 503, DB_BUSY)
+    _audit(identity, "remove_display", library_id, display_id, "ok")
+    return RedirectResponse(f"/admin/displays?removed={display_id}", status_code=303)
 
 
 @router.get("/displays/{display_id}")
@@ -215,7 +638,13 @@ def admin_display(request: Request, identity: Identity, data: Data, display_id: 
         raise StarletteHTTPException(status_code=404)
     served = data.served_since(display_id, data.now - NOT_SEEN_AFTER)
     return _render(
-        request, identity, "display.html", "displays", display=view, served_last_24h=served
+        request,
+        identity,
+        "display.html",
+        "displays",
+        display=view,
+        served_last_24h=served,
+        table_source=view.source == SOURCE_TABLE,
     )
 
 
@@ -244,11 +673,23 @@ def forbidden_response(_request: Request, _exc: Exception) -> Response:
     return Response(FORBIDDEN_BODY, status_code=403, media_type="text/html; charset=utf-8")
 
 
+def form_expired_response(request: Request, exc: Exception) -> Response:
+    """The CSRF failure page (403), distinct from the Access denial body (ADR-0015, Q6)."""
+
+    if not isinstance(exc, FormExpiredError):  # registered for this type only
+        raise exc
+    _audit_logger.info("admin_csrf_failed: path=%s", request.url.path)
+    return _render(
+        request, exc.identity, "form_expired.html", "displays", status_code=403, back=exc.back
+    )
+
+
 def install_admin(app: FastAPI) -> None:
-    """Add /admin to the app: router, response headers and the single 403 page."""
+    """Add /admin to the app: router, response headers, the 403 page and the CSRF page."""
 
     app.include_router(router)
     app.add_exception_handler(AccessDeniedError, forbidden_response)
+    app.add_exception_handler(FormExpiredError, form_expired_response)
     app.add_middleware(
         AdminHeadersMiddleware, enabled=lambda: get_admin_page_settings() is not None
     )

@@ -2,7 +2,9 @@
 {% from "_macros.html" import display_table %}
 {% block title %}Displays{% endblock %}
 {% block content %}
-<p class="lede">Read-only. Displays of the default library come from FRAMEFLOW_DISPLAY_TOKENS in frameflow.env; the others from the frameflow display command.</p>
+{% if removed %}<p class="notice ok" role="status">Display {{ removed }} removed. Its URL no longer works.</p>{% endif %}
+<p class="lede">Displays of the default library come from FRAMEFLOW_DISPLAY_TOKENS in frameflow.env and are changed there. Displays of iCloud album libraries are added and managed here or with the frameflow admin display command.</p>
+<p class="actions"><a class="button" href="/admin/displays/new">Add display</a></p>
 <section class="card">
   {{ display_table(displays) }}
 </section>

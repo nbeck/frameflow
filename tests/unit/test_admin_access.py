@@ -455,17 +455,27 @@ def _requirements(route: Any) -> set[str]:
 
 
 def test_route_dependency_map() -> None:
-    """Every /admin route needs the Access identity and nothing else; no other route does."""
+    """Every /admin route needs the Access identity, and a POST also the CSRF field (AD2b).
 
+    No other route needs either.
+    """
+
+    posts = 0
     for context in iter_route_contexts(app.routes):
         path = str(context.path)
         if not hasattr(context.route, "dependant"):
             continue  # docs routes
         required = _requirements(context.route)
         if path == "/admin" or path.startswith("/admin/"):
-            assert required == {"require_admin_identity"}, path
+            if "POST" in getattr(context.route, "methods", set()):
+                posts += 1
+                assert required == {"require_admin_identity", "require_csrf"}, path
+            else:
+                assert required == {"require_admin_identity"}, path
         else:
             assert "require_admin_identity" not in required, path
+            assert "require_csrf" not in required, path
+    assert posts == 4
 
 
 # --- Response headers ---------------------------------------------------------------------

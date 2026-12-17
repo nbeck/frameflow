@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Display URL for {{ display_id }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/displays">Displays</a> / <a href="/admin/displays/{{ display_id }}"><code>{{ display_id }}</code></a></p>
+{% if notice %}<p class="notice caution">{{ notice }}</p>{% endif %}
+<section class="card panel">
+  <label class="field-label" for="display-url">Display URL</label>
+  <div class="url-row">
+    <input class="url" id="display-url" type="text" value="{{ url }}" readonly autocomplete="off" spellcheck="false">
+    <button class="button" type="button" data-copy="display-url" hidden>Copy</button>
+  </div>
+  {% if not base_configured %}<p class="hint">Built from this page's address. Set FRAMEFLOW_PUBLIC_BASE_URL to fix it.</p>{% endif %}
+  <p class="hint">Anyone with this URL can see this display's photos. Do not share it.</p>
+</section>
+<section class="card panel">
+  <h2>Where to paste it</h2>
+  <ol class="steps">
+    <li>In DAKboard, add a Photo block to the screen, or open the one already there.</li>
+    <li>Choose a URL source.</li>
+    <li>Paste the URL above and save.</li>
+    <li>Set the refresh interval: it is how often the photo changes.</li>
+  </ol>
+</section>
+<p class="actions"><a class="button" href="/admin/displays/{{ display_id }}">Done</a></p>
+{% endblock %}

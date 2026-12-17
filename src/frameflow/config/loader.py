@@ -243,6 +243,44 @@ def admin_page_settings(settings: Settings) -> AdminPageDecision:
     return AdminPageDecision(parsed, f"{count} allowed email{'' if count == 1 else 's'}")
 
 
+# --- Public base URL (ADR-0015, AD2b) -------------------------------------------------------
+
+PUBLIC_BASE_URL = "FRAMEFLOW_PUBLIC_BASE_URL"
+
+
+def public_base_url(settings: Settings) -> str | None:
+    """Return FRAMEFLOW_PUBLIC_BASE_URL as https://host[:port], or None if unset or malformed.
+
+    Allowed: the https scheme, a host, an optional port and an optional trailing /. No other
+    path, query, fragment or userinfo. See public_base_url_malformed for the startup warning.
+    """
+
+    raw = (settings.public_base_url or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname:
+        return None
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return None
+    if parts.path not in ("", "/") or "#" in raw or "?" in raw:
+        return None
+    host = parts.hostname
+    if ":" in host:  # an IPv6 literal keeps its brackets
+        host = f"[{host}]"
+    return f"https://{host}" + (f":{port}" if port is not None else "")
+
+
+def public_base_url_malformed(settings: Settings) -> bool:
+    """True if FRAMEFLOW_PUBLIC_BASE_URL is set but cannot be used (then it counts as unset)."""
+
+    return bool((settings.public_base_url or "").strip()) and public_base_url(settings) is None
+
+
 def validate_settings(settings: Settings) -> None:
     """Raise ConfigurationError if settings reference invalid paths or unusable tokens."""
 

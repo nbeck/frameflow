@@ -82,3 +82,8 @@ class Settings(BaseSettings):
     access_team_domain: SecretStr | None = Field(default=None)
     access_aud: SecretStr | None = Field(default=None)
     admin_emails: SecretStr | None = Field(default=None)
+
+    # ADR-0015, AD2b. Where display URLs shown on /admin and printed by the CLI point, for
+    # example https://frame.example.test. Parsed by loader.public_base_url; malformed is
+    # treated as unset (one WARNING at startup), never fatal.
+    public_base_url: str | None = Field(default=None)

@@ -12,4 +12,25 @@
     <dt>Photos served in the last 24 h</dt><dd>{{ served_last_24h }}</dd>
   </dl>
 </section>
+<section class="card panel">
+  <h2>URL</h2>
+  {% if table_source %}
+  {% if display.url_stored %}
+  <form method="post" action="/admin/displays/{{ display.id }}/url" class="actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="button" type="submit">Show URL</button>
+    <a class="button quiet" href="/admin/displays/{{ display.id }}/new-url">Make a new URL</a>
+    <a class="button quiet" href="/admin/displays/{{ display.id }}/remove">Remove display</a>
+  </form>
+  {% else %}
+  <p class="notice">URL not stored. Make a new URL to store it.</p>
+  <p class="actions">
+    <a class="button" href="/admin/displays/{{ display.id }}/new-url">Make a new URL</a>
+    <a class="button quiet" href="/admin/displays/{{ display.id }}/remove">Remove display</a>
+  </p>
+  {% endif %}
+  {% else %}
+  <p class="notice">Set in frameflow.env; change it there.</p>
+  {% endif %}
+</section>
 {% endblock %}

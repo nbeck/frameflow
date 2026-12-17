@@ -25,6 +25,9 @@ _logger = get_logger("frameflow.services.photos")
 # A reference photo's rendition is fetched with the lock released (ADR-0014, "Fetching
 # outside the rotation lock").
 _rotation_lock = threading.Lock()
+# Admin page writes to the shared connection (display add, new URL, remove) take this lock
+# too, so their transaction never interleaves with history writes (ADR-0015, AD2b).
+write_lock = _rotation_lock
 
 
 @dataclass(frozen=True)

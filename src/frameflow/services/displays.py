@@ -1,6 +1,6 @@
 """Table displays: token generation, add and remove (ADR-0014, ADR-0015).
 
-Shared by `frameflow admin display` and, later, the operator page. A display token is made
+Shared by `frameflow admin display` and the /admin display actions. A display token is made
 here, stored as its SHA-256 digest (what authenticates the display) and encrypted under
 FRAMEFLOW_LINK_KEY with AAD `display:<display_id>` (so the URL can be shown again). The
 plaintext token is returned to the caller only after the row is committed. Every error
@@ -15,6 +15,7 @@ import sqlite3
 from collections.abc import Callable, Collection
 
 from frameflow.security import LinkCipher
+from frameflow.security.link_crypto import LinkCryptoError
 from frameflow.storage import (
     DisplayExistsError,
     DisplayRepository,
@@ -29,6 +30,14 @@ _MAX_TOKEN_ATTEMPTS = 5
 
 class DisplayError(Exception):
     """A display action was refused. The message names IDs only and is safe to show."""
+
+
+class NoSuchDisplayError(DisplayError):
+    """The display is not in the table (never added, or removed meanwhile)."""
+
+
+class StoredUrlUnreadableError(DisplayError):
+    """The stored URL blob could not be decrypted with FRAMEFLOW_LINK_KEY."""
 
 
 def new_token(taken: Collection[str]) -> str:
@@ -108,8 +117,64 @@ def table_display(
         )
     display = DisplayRepository(connection).get(display_id)
     if display is None:
-        raise DisplayError(f"no display '{display_id}'")
+        raise NoSuchDisplayError(f"no display '{display_id}'")
     return display
+
+
+def display_url(base: str, display_id: str, token: str) -> str:
+    """The URL DAKboard fetches: <base>/displays/<id>/photo.jpg?token=<token>.
+
+    display_id matches DISPLAY_ID_PATTERN and token is URL-safe base64, so neither needs
+    escaping.
+    """
+
+    return f"{base}/displays/{display_id}/photo.jpg?token={token}"
+
+
+def stored_token(connection: sqlite3.Connection, cipher: LinkCipher, display_id: str) -> str | None:
+    """Return the token stored for a table display, or None if none is stored (Show URL).
+
+    Raises NoSuchDisplayError for an unknown ID and StoredUrlUnreadableError if the blob
+    cannot be decrypted (wrong key, tampered row, or copied from another display).
+    """
+
+    display = DisplayRepository(connection).get(display_id)
+    if display is None:
+        raise NoSuchDisplayError(f"no display '{display_id}'")
+    if display.token_ciphertext is None:
+        return None
+    try:
+        return cipher.decrypt_display_token(display_id, display.token_ciphertext)
+    except LinkCryptoError:
+        raise StoredUrlUnreadableError(
+            f"the stored URL for display '{display_id}' could not be read"
+        ) from None
+
+
+def make_new_url(
+    connection: sqlite3.Connection,
+    cipher: LinkCipher,
+    display_id: str,
+    *,
+    env_tokens: dict[str, str],
+    admin_token: str | None,
+) -> str:
+    """Give a table display a new token and return it; the old token stops working.
+
+    Digest and ciphertext are replaced in one transaction. env_tokens is read only to keep
+    the new token unequal to a configured one. Raises DisplayError for an env display and
+    NoSuchDisplayError if the display is unknown or removed meanwhile (nothing is written).
+    """
+
+    table_display(connection, display_id, env_tokens)
+    taken = set(env_tokens.values())
+    if admin_token is not None:
+        taken.add(admin_token)
+    token = new_token(taken)
+    ciphertext = cipher.encrypt_display_token(display_id, token)
+    if not DisplayRepository(connection).replace_token(display_id, token_digest(token), ciphertext):
+        raise NoSuchDisplayError(f"no display '{display_id}'")
+    return token
 
 
 def remove_display(connection: sqlite3.Connection, display_id: str) -> None:
@@ -119,4 +184,4 @@ def remove_display(connection: sqlite3.Connection, display_id: str) -> None:
     """
 
     if not DisplayRepository(connection).remove(display_id):
-        raise DisplayError(f"no display '{display_id}'")
+        raise NoSuchDisplayError(f"no display '{display_id}'")

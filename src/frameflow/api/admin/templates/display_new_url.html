@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Make a new URL{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/displays">Displays</a> / <a href="/admin/displays/{{ display_id }}"><code>{{ display_id }}</code></a></p>
+<section class="card panel">
+  <p class="notice caution">This makes a new URL for <strong>{{ display_id }}</strong>. The current URL stops working right away, so the screen using it goes blank until the new URL is pasted into DAKboard.</p>
+  {% if not url_stored %}<p class="notice">The current URL is not stored, so update DAKboard with the new one.</p>{% endif %}
+  <form method="post" action="/admin/displays/{{ display_id }}/new-url" class="actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="button" type="submit">Make a new URL</button>
+    <a class="button quiet" href="/admin/displays/{{ display_id }}">Cancel</a>
+  </form>
+</section>
+{% endblock %}
