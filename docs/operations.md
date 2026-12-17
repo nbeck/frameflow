@@ -199,10 +199,11 @@ library, under these rules:
   `degraded` / `anomaly` in `frameflow admin library list`, and one warning is logged. The
   check is repeated on every poll, so a held listing clears itself if the album recovers.
 - If the removals are intended (the album owner really deleted most photos), accept them
-  once: `docker compose exec frameflow frameflow admin library accept-sync <slug>`. The
+  once with **Accept held sync** on the library's admin page, or
+  `docker compose exec frameflow frameflow admin library accept-sync <slug>`. The
   next poll applies the listing, and later polls are guarded again.
 - A provider throttle sets the library to `throttled` with the time it may retry. A revoked
-  link sets `degraded` / `link_revoked`; replace it with `frameflow admin library set-link`.
+  link sets `degraded` / `link_revoked`; replace it with **Replace link** on the admin page or `frameflow admin library set-link`.
 - After each applied poll, display cache files of changed or removed photos are deleted.
 
 ### Reference sync worker

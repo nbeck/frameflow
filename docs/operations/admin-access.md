@@ -185,7 +185,29 @@ restart FrameFlow, or first set `FRAMEFLOW_REFERENCE_SYNC_ENABLED=true`.
 The form is refused, and nothing is stored, when the cap in `FRAMEFLOW_MAX_REFERENCE_LIBRARIES`
 is reached (the button is then disabled), when the library or display ID is already used, or
 when the link is not a supported form. Each try logs one `admin_action: ... action=add_album`
-line with the IDs, never the link. Relink or remove a library with `frameflow admin library`.
+line with the IDs, never the link.
+
+## Library actions
+
+Open a reference library under **Libraries**. The `default` library and local libraries have
+no actions.
+
+- **Replace link** takes a new link of the same form as the old one (a library keeps its
+  provider; to change form, add a new library). Use it after the owner turned the link off and
+  on, or upgraded the album. It resets the library's sync state so the next poll lists the
+  album again. Displays and their URLs do not change. The field hides what you paste and is
+  empty after a refused try.
+- **Accept held sync** shows only while a sync is held (`degraded` / `anomaly`). It applies
+  the held listing once, at the next scheduled poll. Read
+  [A legacy album that went empty](reference-mode.md#a-legacy-album-that-went-empty) first.
+- **Remove library** shows what it deletes (photos, history, cached images and displays) and
+  asks you to type the library ID. Rows are removed in one transaction, then the cache
+  folders. If a cache folder cannot be deleted, the Libraries page says so and the log has an
+  `admin_cache_not_removed` warning naming the folder; delete it by hand.
+
+Each try logs one `admin_action:` line (`replace_link`, `accept_sync` or `remove_library`)
+with the library ID, never the link. The same actions remain in the CLI:
+`frameflow admin library set-link`, `accept-sync` and `remove`.
 
 ## Turning it off
 

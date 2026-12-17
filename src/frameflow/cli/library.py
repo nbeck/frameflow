@@ -6,7 +6,6 @@ See ADR-0014; accept-sync is the anomaly guard's override (ADR-0013, RM5b).
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,12 +15,19 @@ from frameflow.domain import Library, is_valid_library_id
 from frameflow.security import ShareLink
 from frameflow.services.libraries import (
     DEFAULT_EXISTS,
+    DEFAULT_NOT_REMOVABLE,
     LIBRARY_ID_RULE,
     LibraryError,
+    accept_held_sync,
+    cache_directories,
     check_can_add,
     check_name,
+    existing_library,
     new_reference_library,
     parse_link,
+    relink_target,
+    remove_library,
+    replace_link,
 )
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
@@ -97,17 +103,12 @@ def set_link(args: argparse.Namespace, context: Context) -> int:
     slug = _slug(args.slug)
     cipher = context.cipher()
     repository = LibraryRepository(context.connection())
-    library = _existing(repository, slug)
-    if library.provider == "local":
-        raise CliError(f"library '{slug}' is local and has no link")
-
-    link = _parse(context)
-    if link.provider != library.provider:
-        raise CliError(
-            f"that link is for provider {link.provider}; library '{slug}' is {library.provider}"
-        )
-    if not repository.set_link(slug, cipher.encrypt(slug, link.token)):
-        raise CliError(f"no library '{slug}'")
+    try:
+        library = relink_target(repository, slug)
+        link = _parse(context)
+        replace_link(repository, cipher, library, link)
+    except LibraryError as exc:
+        raise CliError(str(exc), EXIT_USAGE if exc.usage else 1) from None
     updated = _existing(repository, slug)
     print(f"updated link for {slug}: {link_summary(updated)}")
     return EXIT_OK
@@ -115,12 +116,10 @@ def set_link(args: argparse.Namespace, context: Context) -> int:
 
 def accept_sync(args: argparse.Namespace, context: Context) -> int:
     slug = _slug(args.slug)
-    repository = LibraryRepository(context.connection())
-    library = _existing(repository, slug)
-    if library.provider == "local":
-        raise CliError(f"library '{slug}' is local and is never held")
-    if not repository.accept_sync(slug):
-        raise CliError(f"library '{slug}' has no held sync; nothing to accept")
+    try:
+        accept_held_sync(LibraryRepository(context.connection()), slug)
+    except LibraryError as exc:
+        raise CliError(str(exc)) from None
     print(f"accepted held sync for {slug}; it applies at the next poll")
     return EXIT_OK
 
@@ -150,7 +149,7 @@ def list_libraries(args: argparse.Namespace, context: Context) -> int:
 def remove(args: argparse.Namespace, context: Context) -> int:
     slug = _slug(args.slug)
     if slug == DEFAULT_LIBRARY_ID:
-        raise CliError("the default library cannot be removed", EXIT_USAGE)
+        raise CliError(DEFAULT_NOT_REMOVABLE, EXIT_USAGE)
     generated = Path(context.settings.generated_path)
     repository = LibraryRepository(context.connection())
     library = _existing(repository, slug)
@@ -175,11 +174,12 @@ def remove(args: argparse.Namespace, context: Context) -> int:
         if answer.strip() != slug:
             raise CliError("not removed")
 
-    counts = repository.remove_with_data(slug)
-    if counts is None:
-        raise CliError(f"no library '{slug}'")
-    removed, failed = remove_cache(generated, slug)
-    cache = "cache removed" if removed else "no cache directory"
+    try:
+        result = remove_library(repository, generated, slug)
+    except LibraryError as exc:
+        raise CliError(str(exc)) from None
+    counts, failed = result.counts, result.cache_left
+    cache = "cache removed" if result.cache_removed else "no cache directory"
     if failed:
         cache = "cache not fully removed"
     print(
@@ -205,48 +205,6 @@ def link_summary(library: Library) -> str:
     return f"link: {link}, last synced {synced}, status {library.status}"
 
 
-def cache_directories(generated: Path, slug: str) -> list[Path]:
-    """Return this library's display cache directories under every recipe directory.
-
-    A candidate is kept only if it is a real directory (not a symlink) whose resolved path is
-    exactly <generated>/display/<recipe>/<slug>, so nothing outside the cache is ever named.
-    """
-
-    root = (generated / "display").resolve(strict=False)
-    if not root.is_dir():
-        return []
-    found = []
-    for recipe in sorted(root.iterdir()):
-        candidate = recipe / slug
-        if candidate.is_symlink() or not candidate.is_dir():
-            continue
-        resolved = candidate.resolve(strict=True)
-        if resolved.parent.parent == root and resolved.name == slug:
-            found.append(resolved)
-    return found
-
-
-def remove_cache(generated: Path, slug: str) -> tuple[bool, list[Path]]:
-    """Delete the library's cache directories. Returns (any removed, directories left behind)."""
-
-    removed = False
-    failed: list[Path] = []
-    for directory in cache_directories(generated, slug):
-        errors: list[str] = []
-
-        def record(
-            _function: object, path: str, _exc: BaseException, errors: list[str] = errors
-        ) -> None:
-            errors.append(path)
-
-        shutil.rmtree(directory, onexc=record)
-        if errors or directory.exists():
-            failed.append(directory)
-        else:
-            removed = True
-    return removed, failed
-
-
 def _slug(value: str) -> str:
     if not is_valid_library_id(value):
         raise CliError(LIBRARY_ID_RULE, EXIT_USAGE)
@@ -261,10 +219,10 @@ def _name(value: str) -> str:
 
 
 def _existing(repository: LibraryRepository, slug: str) -> Library:
-    library = repository.get(slug)
-    if library is None:
-        raise CliError(f"no library '{slug}'")
-    return library
+    try:
+        return existing_library(repository, slug)
+    except LibraryError as exc:
+        raise CliError(str(exc)) from None
 
 
 def _parse(context: Context) -> ShareLink:

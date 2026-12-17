@@ -752,7 +752,7 @@ def test_remove_reports_a_cache_it_could_not_delete(
     def failing_rmtree(path: Path, onexc: Callable[..., object]) -> None:
         onexc(os.unlink, str(Path(path) / "photo.jpg"), PermissionError("synthetic"))
 
-    monkeypatch.setattr("frameflow.cli.library.shutil.rmtree", failing_rmtree)
+    monkeypatch.setattr("frameflow.services.libraries.shutil.rmtree", failing_rmtree)
 
     result = cli("library", "remove", "smiths", "--yes")
 

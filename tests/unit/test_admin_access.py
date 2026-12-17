@@ -475,7 +475,7 @@ def test_route_dependency_map() -> None:
         else:
             assert "require_admin_identity" not in required, path
             assert "require_csrf" not in required, path
-    assert posts == 5  # AD2b display actions (4), AD3a Add album (1)
+    assert posts == 8  # AD2b display actions (4), AD3a Add album (1), AD3b library actions (3)
 
 
 # --- Response headers ---------------------------------------------------------------------
