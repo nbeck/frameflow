@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 
 from frameflow.domain import DisplayEvent
 
@@ -110,6 +110,29 @@ class RotationHistoryRepository:
             )
             for row in rows
         ]
+
+    def last_seen_by_client(self) -> dict[str, datetime]:
+        """Return each client's latest display time, across every library (admin page).
+
+        A client with no history is absent. Served by the (client_name, ...) index.
+        """
+
+        rows = self._connection.execute(
+            "SELECT client_name, MAX(displayed_at) FROM photo_history GROUP BY client_name"
+        ).fetchall()
+        return {str(row[0]): datetime.fromisoformat(str(row[1])) for row in rows}
+
+    def count_since(self, client_name: str, since: datetime) -> int:
+        """Return how many photos a client was served at or after `since`, in any library.
+
+        Stored times are UTC ISO strings (PhotoService), so `since` is compared in UTC.
+        """
+
+        row = self._connection.execute(
+            "SELECT COUNT(*) FROM photo_history WHERE client_name = ? AND displayed_at >= ?",
+            (client_name, since.astimezone(UTC).isoformat()),
+        ).fetchone()
+        return int(row[0])
 
     def count(self) -> int:
         """Return the number of stored display events."""

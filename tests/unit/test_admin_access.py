@@ -154,15 +154,20 @@ def test_valid_token_variants_get_200(
     assert response.status_code == 200
 
 
-def test_admin_redirects_to_settings(admin_page: Any, client: TestClient) -> None:
+def test_admin_is_the_overview(admin_page: Any, client: TestClient) -> None:
+    # AD1a redirected /admin to Settings; from AD1b it is the Overview page.
     response = client.get("/admin", headers=admin_page.headers(), follow_redirects=False)
 
-    assert response.status_code == 303
-    assert response.headers["location"] == "/admin/settings"
+    assert response.status_code == 200
+    assert "<title>Overview · FrameFlow admin</title>" in response.text
 
 
-def test_admin_redirect_still_needs_a_valid_token(admin_page: Any, client: TestClient) -> None:
-    assert client.get("/admin", follow_redirects=False).status_code == 403
+@pytest.mark.parametrize(
+    "path",
+    ["/admin", "/admin/libraries", "/admin/libraries/default", "/admin/displays"],
+)
+def test_every_page_needs_a_valid_token(admin_page: Any, client: TestClient, path: str) -> None:
+    assert client.get(path, follow_redirects=False).status_code == 403
 
 
 def test_keys_are_fetched_lazily_once(admin_page: Any, client: TestClient) -> None:
@@ -475,10 +480,19 @@ SECURITY_HEADERS = {
 }
 
 
-def test_security_headers_on_every_admin_response(admin_page: Any, client: TestClient) -> None:
+def test_security_headers_on_every_admin_response(
+    admin_page: Any, admin_data: Any, client: TestClient
+) -> None:
     good = admin_page.headers()
     cases = [
-        ("/admin", good, 303, "no-store"),
+        ("/admin", good, 200, "no-store"),
+        ("/admin/libraries", good, 200, "no-store"),
+        ("/admin/libraries/default", good, 200, "no-store"),
+        ("/admin/libraries/family", good, 200, "no-store"),
+        ("/admin/libraries/no-such-library", good, 404, "no-store"),
+        ("/admin/displays", good, 200, "no-store"),
+        ("/admin/displays/hallway", good, 200, "no-store"),
+        ("/admin/displays/no-such-display", good, 404, "no-store"),
         ("/admin/settings", good, 200, "no-store"),
         ("/admin/settings", {}, 403, "no-store"),
         ("/admin/no-such-page", good, 404, "no-store"),

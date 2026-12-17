@@ -2,11 +2,19 @@
 """Page data for /admin. Builds plain rows for the templates; never passes a secret value."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from pydantic import SecretStr
 
+from frameflow.api.admin.timefmt import format_duration, format_time
+from frameflow.api.schemas import LibrarySummary
 from frameflow.config import ConfigurationError, Settings, link_key, parse_display_tokens
 from frameflow.config.loader import normalize_email
+from frameflow.domain import Library
+from frameflow.services.reference_synchronizer import ANOMALY
+from frameflow.storage import DEFAULT_LIBRARY_ID
+from frameflow.storage.displays import DisplayRow
+from frameflow.workers.reference_sync import LibrarySyncReport
 
 SET = "set"
 NOT_SET = "not set"
@@ -145,4 +153,273 @@ def settings_groups(settings: Settings) -> tuple[SettingGroup, ...]:
                 row("Admin emails", "admin_emails", _admin_emails_value(settings)),
             ),
         ),
+    )
+
+
+# --- Overview, Libraries and Displays (AD1b) ---------------------------------------------
+#
+# Builders take repository rows and return plain view rows. Library.link_token_enc and
+# DisplayRow.token_sha256 are read here at most as "is it set"; they never reach a view row.
+
+NOT_SEEN_AFTER = timedelta(hours=24)
+NEVER = "never"
+DASH = "—"
+SOURCE_TABLE = "displays table"
+SOURCE_ENV = "frameflow.env"
+PROVIDER_LABELS = {
+    "local": "local folder",
+    "ck": "iCloud shared album",
+    "ss": "iCloud shared album (legacy)",
+}
+
+
+@dataclass(frozen=True)
+class LibraryView:
+    id: str
+    name: str
+    provider: str
+    status: str
+    status_detail: str | None
+    photos: int
+    last_sync: str
+    displays: int
+
+
+@dataclass(frozen=True)
+class DisplayView:
+    id: str
+    library_id: str
+    library_name: str
+    source: str
+    last_served: str
+    created: str
+    not_seen: bool
+
+
+@dataclass(frozen=True)
+class AttentionItem:
+    text: str
+    href: str | None = None
+
+
+@dataclass(frozen=True)
+class DisplayCount:
+    library_id: str
+    library_name: str
+    displays: int
+    not_seen: int
+
+
+@dataclass(frozen=True)
+class Overview:
+    attention: tuple[AttentionItem, ...]
+    libraries: tuple[LibraryView, ...]
+    display_counts: tuple[DisplayCount, ...]
+    not_seen: tuple[DisplayView, ...]
+
+
+@dataclass(frozen=True)
+class LibraryDetail:
+    library: LibraryView
+    link: str | None
+    last_outcome: str
+    skipped_videos: int
+    skipped_live_video_parts: int
+    cache: str | None
+    displays: tuple[DisplayView, ...]
+
+
+def when(moment: datetime | None, now: datetime) -> str:
+    """A time and how long ago (or from now) it is: 2026-12-16 6:06 PM CST (3 h 2 min ago)."""
+
+    if moment is None:
+        return NEVER
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    seconds = (now - moment).total_seconds()
+    relative = (
+        f"{format_duration(seconds)} ago" if seconds >= 0 else f"in {format_duration(-seconds)}"
+    )
+    return f"{format_time(moment)} ({relative})"
+
+
+def _parse_stored(value: str) -> datetime | None:
+    """Parse a stored CURRENT_TIMESTAMP (UTC) value; None if it cannot be read."""
+
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=UTC) if value else None
+    except ValueError:
+        return None
+
+
+def _ordered(libraries: list[Library]) -> list[Library]:
+    """The default library first, then the others in repository order."""
+
+    return sorted(libraries, key=lambda library: library.id != DEFAULT_LIBRARY_ID)
+
+
+def library_views(
+    libraries: list[Library],
+    summaries: list[LibrarySummary],
+    display_counts: dict[str, int],
+    now: datetime,
+) -> tuple[LibraryView, ...]:
+    """One row per library, default first. display_counts includes environment displays."""
+
+    by_id = {summary.id: summary for summary in summaries}
+    views = []
+    for library in _ordered(libraries):
+        summary = by_id.get(library.id)
+        views.append(
+            LibraryView(
+                id=library.id,
+                name=library.name,
+                provider=PROVIDER_LABELS.get(library.provider, library.provider),
+                status=library.status,
+                status_detail=library.status_detail,
+                photos=summary.photo_count if summary else 0,
+                last_sync=when(library.last_synced_at, now),
+                displays=display_counts.get(library.id, 0),
+            )
+        )
+    return tuple(views)
+
+
+def display_views(
+    table: list[DisplayRow],
+    env_ids: list[str],
+    libraries: list[Library],
+    last_seen: dict[str, datetime],
+    now: datetime,
+) -> tuple[DisplayView, ...]:
+    """Every display: environment displays (default library) first, then the table's.
+
+    Startup refuses an id in both sources, so each id appears once. The digest stays unread.
+    """
+
+    names = {library.id: library.name for library in libraries}
+
+    def view(display_id: str, library_id: str, source: str, created: str) -> DisplayView:
+        seen = last_seen.get(display_id)
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        return DisplayView(
+            id=display_id,
+            library_id=library_id,
+            library_name=names.get(library_id, library_id),
+            source=source,
+            last_served=when(seen, now),
+            created=created,
+            not_seen=seen is None or now - seen > NOT_SEEN_AFTER,
+        )
+
+    views = [view(display_id, DEFAULT_LIBRARY_ID, SOURCE_ENV, DASH) for display_id in env_ids]
+    for row in table:
+        created = _parse_stored(row.created_at)
+        views.append(
+            view(
+                row.display_id,
+                row.library_id,
+                SOURCE_TABLE,
+                format_time(created) if created else DASH,
+            )
+        )
+    return tuple(views)
+
+
+def display_counts(displays: tuple[DisplayView, ...]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for display in displays:
+        counts[display.library_id] = counts.get(display.library_id, 0) + 1
+    return counts
+
+
+def attention_items(
+    libraries: tuple[LibraryView, ...],
+    paused_until: datetime | None,
+    displays: tuple[DisplayView, ...],
+    failure_count: int,
+    now: datetime,
+) -> tuple[AttentionItem, ...]:
+    """The Overview's list, in a fixed order. Empty when nothing needs attention."""
+
+    def library_href(view: LibraryView) -> str:
+        return f"/admin/libraries/{view.id}"
+
+    held = [view for view in libraries if view.status_detail == ANOMALY]
+    items = [
+        AttentionItem(
+            f"Sync held for {view.name}: the removal guard stopped it.", library_href(view)
+        )
+        for view in held
+    ]
+    for view in libraries:
+        if view.status == "revoked":
+            detail = f" ({view.status_detail})" if view.status_detail else ""
+            items.append(AttentionItem(f"{view.name}: link revoked{detail}", library_href(view)))
+    for view in libraries:
+        if view.status == "degraded" and view not in held:
+            detail = f" ({view.status_detail})" if view.status_detail else ""
+            items.append(AttentionItem(f"{view.name}: degraded{detail}", library_href(view)))
+    if paused_until is not None and paused_until > now:
+        items.append(AttentionItem(f"Apple requests paused until {when(paused_until, now)}"))
+    for display in displays:
+        if display.not_seen:
+            seen = "never seen" if display.last_served == NEVER else "not seen in 24 h"
+            items.append(
+                AttentionItem(f"Display {display.id}: {seen}", f"/admin/displays/{display.id}")
+            )
+    if failure_count > 0:
+        noun = "photo" if failure_count == 1 else "photos"
+        items.append(AttentionItem(f"{failure_count} {noun} can't be decoded."))
+    return tuple(items)
+
+
+def overview(
+    libraries: tuple[LibraryView, ...],
+    displays: tuple[DisplayView, ...],
+    paused_until: datetime | None,
+    failure_count: int,
+    now: datetime,
+) -> Overview:
+    counts = tuple(
+        DisplayCount(
+            library_id=view.id,
+            library_name=view.name,
+            displays=view.displays,
+            not_seen=sum(1 for d in displays if d.library_id == view.id and d.not_seen),
+        )
+        for view in libraries
+    )
+    return Overview(
+        attention=attention_items(libraries, paused_until, displays, failure_count, now),
+        libraries=libraries,
+        display_counts=counts,
+        not_seen=tuple(display for display in displays if display.not_seen),
+    )
+
+
+def library_detail(
+    library: Library,
+    view: LibraryView,
+    report: LibrarySyncReport | None,
+    cache_usage: tuple[int, int] | None,
+    cache_limit_mb: int,
+    displays: tuple[DisplayView, ...],
+) -> LibraryDetail:
+    """One library. The link shows only as set or missing; a local library has none."""
+
+    link = None if library.provider == "local" else (SET if library.link_token_enc else "missing")
+    cache = None
+    if cache_usage is not None:
+        used, files = cache_usage
+        cache = f"{used / 1_000_000:.1f} MB of {cache_limit_mb} MB ({files} files)"
+    return LibraryDetail(
+        library=view,
+        link=link,
+        last_outcome=report.outcome if report else DASH,
+        skipped_videos=report.skipped_videos if report else 0,
+        skipped_live_video_parts=report.skipped_live_video_parts if report else 0,
+        cache=cache,
+        displays=tuple(display for display in displays if display.library_id == library.id),
     )

@@ -244,6 +244,9 @@ FrameFlow's tokens.
 
 If the Bypass ever stops applying, the display shows a broken image. Nothing is exposed.
 
+The read-only operator page at `/admin` uses its own Access application and a separate
+cloudflared rule. See [Admin Page Access](admin-access.md).
+
 ## Network binding
 
 `FRAMEFLOW_HOST` (default `127.0.0.1`) controls where `uv run frameflow` listens. The Docker

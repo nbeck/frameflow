@@ -41,6 +41,7 @@ nav:
       - Backup and Restore: operations/backup-restore.md
       - Observability: operations/observability.md
       - Security: operations/security.md
+      - Admin Page Access: operations/admin-access.md
       - Display Setup: operations/display-setup.md
       - Reference Mode Runbook: operations/reference-mode.md
       - Album Owner Notice: operations/album-owner-notice.md

@@ -1,0 +1,157 @@
+# Admin Page Access
+
+FrameFlow has a read-only operator page at `https://<host>/admin`. It shows libraries, displays,
+sync state and settings. It never shows a token, an album link or a key.
+
+Two checks guard it (ADR-0015):
+
+1. **Cloudflare Access** asks for a login before a request reaches the Mac.
+2. **FrameFlow** checks the signed `Cf-Access-Jwt-Assertion` header on every `/admin` request:
+   signature, issuer, audience, expiry, and that the email is on the allow list.
+
+The page is off until all three FrameFlow settings below are set. While it is off, `/admin`
+returns 404.
+
+This page uses placeholders: `<host>` is your FrameFlow hostname, `<team>` your Zero Trust team
+name, `<you@example.com>` your login email and `<aud-tag>` the application's AUD tag. Put the
+real values only in Cloudflare, `~/.cloudflared/frameflow.yml` and `frameflow.env`.
+
+## 1. Zero Trust organization
+
+In the Cloudflare dashboard, open **Zero Trust** and create an organization on the Free plan.
+Choose a team name. Your team domain is then `https://<team>.cloudflareaccess.com`.
+
+Under **Settings → Authentication**, add the **One-time PIN** login method (a code sent by
+email).
+
+## 2. Access application
+
+Create an application of type **Self-hosted**:
+
+- **Domain:** `<host>`, **path:** `admin`. Access covers `/admin` and everything under it.
+- **Policy:** action **Allow**, Include → **Emails** → `<you@example.com>`.
+- **Session duration:** 24 hours.
+
+Save it, open its settings and copy the **Application Audience (AUD) tag**. That is `<aud-tag>`.
+
+## 3. cloudflared
+
+Access also lets cloudflared check the login before it forwards a request. Add a rule for the
+admin paths to `~/.cloudflared/frameflow.yml`, **before** the `<host>` rule that already
+exists:
+
+```yaml
+ingress:
+  - hostname: <host>
+    path: ^/admin(/|$)
+    service: http://127.0.0.1:8000
+    originRequest:
+      access:
+        required: true
+        teamName: <team>
+        audTag:
+          - <aud-tag>
+  - hostname: <host>
+    service: http://127.0.0.1:8000
+  - service: http_status:404
+```
+
+cloudflared uses the first rule that matches, so the order matters. The `path` rule is a
+regular expression: it matches `/admin` and `/admin/...`, but not `/administrator`.
+
+Only the admin rule carries `access`. `/displays/<id>/photo` and `/health` match the second
+rule, so they work as before: DAKboard cannot log in to Access, and the display token stays
+the only check on that path.
+
+Check the file and restart the tunnel:
+
+```bash
+cloudflared tunnel --config ~/.cloudflared/frameflow.yml ingress validate
+cloudflared tunnel --config ~/.cloudflared/frameflow.yml ingress rule https://<host>/admin
+cloudflared tunnel --config ~/.cloudflared/frameflow.yml ingress rule https://<host>/health
+```
+
+The first `ingress rule` command must name rule 1, the second rule 2. Then restart cloudflared
+the way you run it (see the [Deployment Guide](deploy-guide.md)).
+
+## 4. WAF rule
+
+If you use the WAF custom rule from
+[Optional hardening](deploy-guide.md#optional-hardening), it must also let `/admin` and the
+Access login paths through. The expression there already includes them.
+
+## 5. FrameFlow settings
+
+Add to `~/frameflow/frameflow.env`:
+
+```bash
+FRAMEFLOW_ACCESS_TEAM_DOMAIN=https://<team>.cloudflareaccess.com
+FRAMEFLOW_ACCESS_AUD=<aud-tag>
+FRAMEFLOW_ADMIN_EMAILS=<you@example.com>
+TZ=America/Chicago
+```
+
+- `FRAMEFLOW_ADMIN_EMAILS` takes a comma-separated list. Case does not matter.
+- `TZ` sets the zone the page shows times in. Without it, times are in UTC. Each time always
+  carries its zone abbreviation (for example CST or UTC).
+
+Restart the container:
+
+```bash
+cd ~/frameflow
+docker compose up -d
+docker compose logs frameflow | grep "admin page"
+```
+
+The log must show `admin page: on (1 allowed email)`. If it shows `admin page: off (...)`, the
+reason in brackets names the setting to fix. A wrong admin setting turns the page off; it
+never stops FrameFlow, so the displays keep working.
+
+## 6. Checks
+
+1. From outside, without a login, `/admin` must not return 200:
+
+    ```bash
+    curl -sI https://<host>/admin | head -1
+    ```
+
+    Expect a 302 to `<team>.cloudflareaccess.com`, or a 403 from Access.
+
+2. On the Mac, a request without the Access header must get 403:
+
+    ```bash
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/admin
+    ```
+
+3. In a browser, open `https://<host>/admin`, enter the one-time PIN, and check that the
+   Overview page appears.
+4. Run the `/health` and `/displays/<id>/photo` checks from the
+   [Deployment Guide](deploy-guide.md). Both must still pass.
+
+## Turning it off
+
+Remove any one of the three `FRAMEFLOW_` settings above and restart the container. `/admin`
+then returns 404. You can leave the Access application and the cloudflared rule in place.
+
+## Troubleshooting
+
+A refused request logs one line, `admin_access_denied: reason=<reason> path=<path>`, and the
+browser gets a plain 403. The log never contains the email or the token.
+
+| Reason | Meaning |
+|---|---|
+| `missing_header` | No `Cf-Access-Jwt-Assertion` header. The request did not come through Access: check the cloudflared rule order, or it came from the Mac itself. |
+| `bad_header` | The header is not a well-formed token. |
+| `bad_token` | The token could not be read for another reason. |
+| `unknown_kid` | The token's signing key is not in the team's current key set. Usually clears on its own after Cloudflare rotates keys. |
+| `keys_unavailable` | FrameFlow could not fetch the team's keys from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`. Check the team domain and outbound network access. |
+| `bad_signature` | The token's signature does not match. |
+| `expired` | The token has expired. Sign in again. |
+| `not_yet_valid` | The token is not valid yet. Check the Mac's clock. |
+| `bad_issuer` | The token is from another team. Check `FRAMEFLOW_ACCESS_TEAM_DOMAIN`. |
+| `bad_audience` | The token is for another Access application. Check `FRAMEFLOW_ACCESS_AUD` against the application's AUD tag. |
+| `missing_claim` | The token has no email or another required claim. |
+| `email_not_allowed` | The login worked, but the email is not in `FRAMEFLOW_ADMIN_EMAILS`. |
+
+If the log shows `admin page: TZ is not an IANA zone name; showing times in UTC`, fix the `TZ`
+value (for example `America/Chicago`, not `CST`).

@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ display.id }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/displays">Displays</a> / <code>{{ display.id }}</code></p>
+<section class="card">
+  <h2>Display</h2>
+  <dl class="facts">
+    <dt>Library</dt><dd><a href="/admin/libraries/{{ display.library_id }}">{{ display.library_name }}</a></dd>
+    <dt>Source</dt><dd>{{ display.source }}</dd>
+    <dt>Created</dt><dd>{{ display.created }}</dd>
+    <dt>Last photo served</dt><dd>{{ display.last_served }}{% if display.not_seen %} <span class="chip degraded">not seen in 24 h</span>{% endif %}</dd>
+    <dt>Photos served in the last 24 h</dt><dd>{{ served_last_24h }}</dd>
+  </dl>
+</section>
+{% endblock %}

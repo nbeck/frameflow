@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""No token, key, link or JWT in any /admin response or log line (ADR-0015, AD1a).
+"""No token, key, link or JWT in any /admin response or log line (ADR-0015, AD1).
 
-AD1b extends the route list when the Overview, Libraries and Displays pages land.
+Every page is scanned with a seeded database: a reference library with a stored (fake)
+encrypted link, a table display with a token digest, and an environment display with history.
 """
 
 import logging
@@ -10,8 +11,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import ADMIN_LINK_ENC, ADMIN_TABLE_TOKEN
 from frameflow.api.app import app, log_admin_page
-from frameflow.api.dependencies import get_settings
+from frameflow.api.dependencies import get_auth_config, get_settings
 
 pytestmark = pytest.mark.integration
 
@@ -20,15 +22,29 @@ SECRETS = {
     "FRAMEFLOW_DISPLAY_TOKENS": "kitchen=synthetic-kitchen-" + "k" * 32,
     "FRAMEFLOW_LINK_KEY": "synthetic-link-key-" + "l" * 32,
 }
-ROUTES = ["/admin", "/admin/settings", "/admin/static/admin.css", "/admin/no-such-page"]
+PAGES = [
+    "/admin",
+    "/admin/libraries",
+    "/admin/libraries/default",
+    "/admin/libraries/family",
+    "/admin/displays",
+    "/admin/displays/kitchen",
+    "/admin/displays/hallway",
+    "/admin/settings",
+]
+ROUTES = [*PAGES, "/admin/static/admin.css", "/admin/no-such-page"]
 
 
 def test_admin_responses_and_logs_never_contain_secrets(
-    admin_page: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    admin_page: Any,
+    admin_data: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     for name, value in SECRETS.items():
         monkeypatch.setenv(name, value)
     get_settings.cache_clear()
+    get_auth_config.cache_clear()
     caplog.set_level(logging.DEBUG)
     client = TestClient(app)
     jwt = admin_page.token()
@@ -51,11 +67,16 @@ def test_admin_responses_and_logs_never_contain_secrets(
     responses.append(
         client.get("/admin/settings", params={"token": SECRETS["FRAMEFLOW_ADMIN_TOKEN"]})
     )
-    assert [r.status_code for r in responses[:2]] == [303, 200]
+    assert [r.status_code for r in responses[: len(PAGES)]] == [200] * len(PAGES)
+    displays_page = responses[PAGES.index("/admin/displays")].text
+    assert "kitchen" in displays_page and "hallway" in displays_page
 
     forbidden = [
         *SECRETS.values(),
         "synthetic-kitchen-" + "k" * 32,
+        ADMIN_LINK_ENC,
+        ADMIN_TABLE_TOKEN,
+        admin_data.digest,
         "aud-tag-" + "0" * 56,
         "example-team",
         "second@example.com",

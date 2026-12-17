@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, display_table %}
+{% block title %}{{ detail.library.name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/libraries">Libraries</a> / <code>{{ detail.library.id }}</code></p>
+<section class="card">
+  <h2>Library</h2>
+  <dl class="facts">
+    <dt>Provider</dt><dd>{{ detail.library.provider }}</dd>
+    <dt>Status</dt><dd>{{ status(detail.library) }}</dd>
+    {% if detail.link is not none %}<dt>Album link</dt><dd>{{ detail.link }}</dd>{% endif %}
+    <dt>Photos available</dt><dd>{{ detail.library.photos }}</dd>
+    <dt>Last sync</dt><dd>{{ detail.library.last_sync }}</dd>
+    <dt>Last poll outcome</dt><dd>{{ detail.last_outcome }}</dd>
+    <dt>Skipped videos</dt><dd>{{ detail.skipped_videos }}</dd>
+    <dt>Skipped Live Photo video parts</dt><dd>{{ detail.skipped_live_video_parts }}</dd>
+    {% if detail.cache is not none %}<dt>Display image cache</dt><dd>{{ detail.cache }}</dd>{% endif %}
+  </dl>
+</section>
+<section class="card">
+  <h2>Displays</h2>
+  {{ display_table(detail.displays, show_library=false) }}
+</section>
+{% endblock %}

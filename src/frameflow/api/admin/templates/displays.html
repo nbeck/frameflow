@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_macros.html" import display_table %}
+{% block title %}Displays{% endblock %}
+{% block content %}
+<p class="lede">Read-only. Displays of the default library come from FRAMEFLOW_DISPLAY_TOKENS in frameflow.env; the others from the frameflow display command.</p>
+<section class="card">
+  {{ display_table(displays) }}
+</section>
+{% endblock %}

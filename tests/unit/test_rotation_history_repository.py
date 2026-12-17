@@ -1,5 +1,5 @@
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -177,5 +177,51 @@ def test_last_displayed_for_client_is_empty_for_a_client_with_no_history(
         repository = RotationHistoryRepository(database)
 
         assert repository.last_displayed_for_client("default", "kitchen-dakboard") == []
+    finally:
+        database.close()
+
+
+def _served(
+    repository: RotationHistoryRepository, client_id: str, photo_id: str, when: datetime
+) -> None:
+    repository.record("default", DisplayEvent(photo_id, client_id, when))
+
+
+def test_last_seen_by_client_returns_each_clients_latest_time(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        repository = RotationHistoryRepository(database)
+        assert repository.last_seen_by_client() == {}
+
+        _create_photo(database, 1, "/photos/photo-1.jpg")
+        _create_photo(database, 2, "/photos/photo-2.jpg")
+        _served(repository, "kitchen", "hash-1", datetime(2026, 1, 1, tzinfo=UTC))
+        _served(repository, "kitchen", "hash-2", datetime(2026, 1, 3, tzinfo=UTC))
+        _served(repository, "hallway", "hash-1", datetime(2026, 1, 2, tzinfo=UTC))
+
+        assert repository.last_seen_by_client() == {
+            "kitchen": datetime(2026, 1, 3, tzinfo=UTC),
+            "hallway": datetime(2026, 1, 2, tzinfo=UTC),
+        }
+    finally:
+        database.close()
+
+
+def test_count_since_counts_one_clients_events_from_a_time(tmp_path: Path) -> None:
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        _create_photo(database, 1, "/photos/photo-1.jpg")
+        repository = RotationHistoryRepository(database)
+        start = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+        for hours in (-1, 0, 0.5, 5):
+            _served(repository, "kitchen", "hash-1", start + timedelta(hours=hours))
+        _served(repository, "hallway", "hash-1", start + timedelta(hours=1))
+
+        assert repository.count_since("kitchen", start) == 3
+        # A since in another zone is compared in UTC.
+        chicago = timezone(timedelta(hours=-6))
+        assert repository.count_since("kitchen", start.astimezone(chicago)) == 3
+        assert repository.count_since("kitchen", start + timedelta(hours=6)) == 0
+        assert repository.count_since("nobody", start) == 0
     finally:
         database.close()
