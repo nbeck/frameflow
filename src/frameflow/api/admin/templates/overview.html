@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import library_table %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Needs attention</h2>
+  {% if page.attention %}
+  <ul class="attention">
+    {% for item in page.attention %}
+    <li>{% if item.href %}<a href="{{ item.href }}">{{ item.text }}</a>{% else %}{{ item.text }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="calm">Nothing needs attention.</p>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>Libraries</h2>
+  {{ library_table(page.libraries) }}
+</section>
+<section class="card">
+  <h2>Displays</h2>
+  <table>
+    <thead><tr><th scope="col">Library</th><th scope="col" class="num">Displays</th><th scope="col" class="num">Not seen in 24 h</th></tr></thead>
+    <tbody>
+      {% for row in page.display_counts %}
+      <tr>
+        <td><a href="/admin/libraries/{{ row.library_id }}">{{ row.library_name }}</a></td>
+        <td class="num">{{ row.displays }}</td>
+        <td class="num">{{ row.not_seen }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="more"><a href="/admin/displays">All displays</a></p>
+</section>
+{% endblock %}

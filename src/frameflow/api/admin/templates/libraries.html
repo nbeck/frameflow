@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_macros.html" import library_table %}
+{% block title %}Libraries{% endblock %}
+{% block content %}
+<p class="lede">Read-only. Add, relink or remove a library with the frameflow library command.</p>
+<section class="card">
+  {{ library_table(libraries) }}
+</section>
+{% endblock %}

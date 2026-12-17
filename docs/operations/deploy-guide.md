@@ -524,12 +524,22 @@ rotate one.
   a separate Bypass application for `/displays/`, because DAKboard cannot log in. See
   [Cloudflare Access](security.md#cloudflare-access-optional-extra-layer).
 - **WAF custom rule:** you can run admin commands on the Mac itself against
-  `http://127.0.0.1:8000`, so the public hostname only needs `/health` and `/displays/`. A
-  custom rule for the hostname with the expression
-  `not (http.request.uri.path eq "/health" or starts_with(http.request.uri.path, "/displays/"))`
-  and action **Block** keeps the admin routes and the API docs off the internet
-  ([WAF custom rules](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/)).
-  **Unverified:** this exact expression has not been tested in a Cloudflare dashboard.
+  `http://127.0.0.1:8000`, so the public hostname only needs `/health`, `/displays/`, the
+  [admin page](admin-access.md) and its Access login paths. A custom rule for the hostname
+  with action **Block** and this expression keeps the admin API routes and the API docs off
+  the internet
+  ([WAF custom rules](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/)):
+
+    ```
+    not (http.request.uri.path eq "/health"
+         or starts_with(http.request.uri.path, "/displays/")
+         or http.request.uri.path eq "/admin"
+         or starts_with(http.request.uri.path, "/admin/")
+         or starts_with(http.request.uri.path, "/cdn-cgi/access/"))
+    ```
+
+    If you do not use the admin page, leave out the last three lines.
+    **Unverified:** this exact expression has not been tested in a Cloudflare dashboard.
 
 ## Day-2 operations
 

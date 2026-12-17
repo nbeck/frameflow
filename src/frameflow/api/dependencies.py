@@ -162,6 +162,12 @@ def get_display_repository() -> DisplayRepository:
     return DisplayRepository(get_database_connection())
 
 
+def get_history_repository() -> RotationHistoryRepository:
+    """Return the display history repository on the shared connection (admin page reads)."""
+
+    return RotationHistoryRepository(get_database_connection())
+
+
 def get_library_repository() -> LibraryRepository:
     """Return the library repository on the shared connection (read-only use in /status)."""
 

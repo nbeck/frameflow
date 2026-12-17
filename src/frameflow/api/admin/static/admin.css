@@ -265,6 +265,96 @@ th {
   text-decoration: none;
 }
 
+/* Overview, Libraries and Displays pages. */
+
+th.num,
+td.num {
+  text-align: right;
+}
+
+td a {
+  text-decoration: none;
+}
+
+td a:hover {
+  text-decoration: underline;
+}
+
+td .env {
+  display: block;
+}
+
+.detail {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.empty,
+.calm {
+  color: var(--muted);
+}
+
+.calm,
+.more {
+  margin: 0;
+  padding: 0 20px 16px;
+  font-family: var(--font-control);
+  font-size: 14px;
+}
+
+.more {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.attention {
+  margin: 0;
+  padding: 0 20px 16px 40px;
+  font-family: var(--font-control);
+  font-size: 14px;
+}
+
+.attention li {
+  padding: 4px 0;
+}
+
+.attention li::marker {
+  color: var(--caution);
+}
+
+.crumbs {
+  margin: 0 0 24px;
+  color: var(--muted);
+  font-family: var(--font-control);
+  font-size: 14px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(160px, max-content) 1fr;
+  margin: 0;
+  padding: 0 20px 16px;
+  font-family: var(--font-control);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.facts dt,
+.facts dd {
+  margin: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.facts dt {
+  padding-right: 24px;
+  color: var(--muted);
+}
+
+.facts dd {
+  overflow-wrap: anywhere;
+}
+
 /* Narrow windows: sidebar stacks on top, tables scroll sideways. */
 
 @media (max-width: 860px) {
@@ -293,5 +383,14 @@ th {
 
   .content {
     padding: 24px 16px;
+  }
+
+  .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .facts dd {
+    padding-top: 0;
+    border-top: 0;
   }
 }

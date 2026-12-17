@@ -1,0 +1,41 @@
+{% macro status(library) -%}
+<span class="chip {{ library.status }}">{{ library.status }}</span>
+{%- if library.status_detail %} <span class="detail">{{ library.status_detail }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro library_table(libraries) -%}
+<table>
+  <thead><tr><th scope="col">Name</th><th scope="col">Provider</th><th scope="col">Status</th><th scope="col" class="num">Photos</th><th scope="col">Last sync</th><th scope="col" class="num">Displays</th></tr></thead>
+  <tbody>
+    {% for library in libraries %}
+    <tr>
+      <td><a href="/admin/libraries/{{ library.id }}">{{ library.name }}</a><code class="env">{{ library.id }}</code></td>
+      <td>{{ library.provider }}</td>
+      <td>{{ status(library) }}</td>
+      <td class="num">{{ library.photos }}</td>
+      <td>{{ library.last_sync }}</td>
+      <td class="num">{{ library.displays }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{%- endmacro %}
+
+{% macro display_table(displays, show_library=true) -%}
+<table>
+  <thead><tr><th scope="col">Display</th>{% if show_library %}<th scope="col">Library</th>{% endif %}<th scope="col">Source</th><th scope="col">Last photo served</th><th scope="col">Created</th></tr></thead>
+  <tbody>
+    {% for display in displays %}
+    <tr>
+      <td><a href="/admin/displays/{{ display.id }}">{{ display.id }}</a></td>
+      {% if show_library %}<td><a href="/admin/libraries/{{ display.library_id }}">{{ display.library_name }}</a></td>{% endif %}
+      <td><span class="chip">{{ display.source }}</span></td>
+      <td>{{ display.last_served }}{% if display.not_seen %} <span class="chip degraded">not seen in 24 h</span>{% endif %}</td>
+      <td>{{ display.created }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="{{ 5 if show_library else 4 }}" class="empty">No displays.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{%- endmacro %}

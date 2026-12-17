@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared pytest configuration for FrameFlow tests."""
 
+import hashlib
 import io
 import json
 import socket
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,14 +26,23 @@ from frameflow.api.dependencies import (
     get_auth_config,
     get_database_connection,
     get_display_repository,
+    get_history_repository,
     get_library_repository,
     get_settings,
 )
 from frameflow.config.defaults import DEFAULT_DATABASE_PATH
+from frameflow.domain import DisplayEvent, Library, LocalSource, Photo
+from frameflow.history import RotationHistoryRepository
 from frameflow.metadata import register_image_formats
 from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
 from frameflow.security.access_jwt import AccessKeySet
-from frameflow.storage import DisplayRepository, LibraryRepository, initialize_database
+from frameflow.storage import (
+    DEFAULT_LIBRARY_ID,
+    DisplayRepository,
+    LibraryRepository,
+    PhotoRepository,
+    initialize_database,
+)
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
 
@@ -420,3 +431,77 @@ def admin_page(monkeypatch: pytest.MonkeyPatch) -> Iterator[AdminPage]:
     yield page
     app.dependency_overrides.pop(get_access_key_set, None)
     _clear_setting_caches()
+
+
+# Synthetic admin page data (AD1b). The link and digest are fakes the secret scan looks for.
+ADMIN_LINK_ENC = "synthetic-link-token-enc-" + "e" * 32
+ADMIN_TABLE_TOKEN = "synthetic-hallway-token-" + "h" * 32
+
+
+class AdminData:
+    """One seeded database behind the library, display and history repositories.
+
+    Libraries: default (local) and family (ck, link set). Displays: hallway (table, family).
+    History: one default-library photo, served by `kitchen` (an env display, if a test sets
+    FRAMEFLOW_DISPLAY_TOKENS) one hour before `now`.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+        self.now = datetime.now(UTC)
+        self.libraries = LibraryRepository(connection)
+        self.displays = DisplayRepository(connection)
+        self.history = RotationHistoryRepository(connection)
+        self.libraries.add_reference(
+            Library(id="family", name="Family", provider="ck", link_token_enc=ADMIN_LINK_ENC),
+            limit=5,
+        )
+        digest = hashlib.sha256(ADMIN_TABLE_TOKEN.encode()).hexdigest()
+        self.digest = digest
+        self.displays.add("hallway", "family", digest)
+        PhotoRepository(connection).upsert(
+            Photo(
+                id="hash-1",
+                library_id=DEFAULT_LIBRARY_ID,
+                source=LocalSource(Path("/photos/one.jpg")),
+                content_hash="hash-1",
+                file_size=100,
+                width=1920,
+                height=1080,
+                image_format="JPEG",
+                modified_at=self.now,
+            )
+        )
+        self.served("kitchen", hours_ago=1)
+
+    def served(self, display_id: str, hours_ago: float) -> None:
+        self.history.record(
+            DEFAULT_LIBRARY_ID,
+            DisplayEvent(
+                photo_id="hash-1",
+                client_id=display_id,
+                displayed_at=self.now - timedelta(hours=hours_ago),
+            ),
+        )
+
+
+@pytest.fixture
+def admin_data(tmp_path: Path) -> Iterator[AdminData]:
+    """Seed one database and point the admin page's repositories at it."""
+
+    connection = initialize_database(tmp_path / "admin-pages.db")
+    data = AdminData(connection)
+    overrides = {
+        get_library_repository: lambda: data.libraries,
+        get_display_repository: lambda: data.displays,
+        get_history_repository: lambda: data.history,
+    }
+    saved = {key: app.dependency_overrides.get(key) for key in overrides}
+    app.dependency_overrides.update(overrides)
+    yield data
+    for key, previous in saved.items():
+        if previous is None:
+            app.dependency_overrides.pop(key, None)
+        else:
+            app.dependency_overrides[key] = previous
+    connection.close()
