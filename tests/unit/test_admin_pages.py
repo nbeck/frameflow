@@ -19,6 +19,8 @@ from frameflow.api.dependencies import get_settings
 from frameflow.config import Settings
 from frameflow.storage.schema import SCHEMA_VERSION
 
+ADMIN_SCRIPT = re.compile(r'<script src="/admin/static/admin\.js\?v=[^"]+" defer></script>')
+
 pytestmark = pytest.mark.unit
 
 
@@ -61,7 +63,8 @@ def test_no_inline_script_or_style(admin_page: Any, client: TestClient) -> None:
         client.get("/admin/settings").text,  # the 403 page
     ]
     for html in pages:
-        lowered = html.lower()
+        # The one external script (Copy button, AD2b) is allowed; nothing inline.
+        lowered = ADMIN_SCRIPT.sub("", html.lower(), count=1)
         assert "<script" not in lowered
         assert "<style" not in lowered
         assert " style=" not in lowered

@@ -12,7 +12,7 @@ import argparse
 import sys
 from typing import Any
 
-from frameflow.config import admin_token, parse_display_tokens
+from frameflow.config import admin_token, parse_display_tokens, public_base_url
 from frameflow.config.loader import DISPLAY_ID_PATTERN
 from frameflow.domain import is_valid_library_id
 from frameflow.services.displays import (
@@ -77,7 +77,8 @@ def add(args: argparse.Namespace, context: Context) -> int:
     # Printed only after the commit, so a failure never shows a token that does not work.
     print(f"added display {display_id} for library {library_id}")
     print(f"token (shown once; store it now): {token}")
-    print(f"display URL: https://<your-host>/displays/{display_id}/photo.jpg?token=<token above>")
+    base = public_base_url(context.settings) or "https://<your-host>"
+    print(f"display URL: {base}/displays/{display_id}/photo.jpg?token=<token above>")
     print("The URL is also stored encrypted; Show URL on /admin displays it again.")
     return EXIT_OK
 

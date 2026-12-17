@@ -148,6 +148,11 @@ amends ADR-0014's hash-only rule for table displays.
   can read every family's display URL. That is the same exposure the album links already
   have, and the album links are the more sensitive secret. Backups of the database and the
   key must stay apart, as `docs/operations/security.md` already says.
+- Amended 2026-12-16 in AD2b (#183): an optional fourth setting, `FRAMEFLOW_PUBLIC_BASE_URL`
+  (`https://<host>`, no path), is where a shown URL starts. When it is unset or malformed the
+  page builds the URL from the request's `Host` header and says so under the URL; a malformed
+  value logs one startup WARNING naming the setting, never its value. A failed CSRF check
+  returns `403` with a "This form expired" page, distinct from the Access denial body.
 
 ### Album links
 

@@ -24,8 +24,10 @@ from frameflow.config import (
     admin_page_settings,
     link_key,
     load_settings,
+    public_base_url_malformed,
     validate_settings,
 )
+from frameflow.config.loader import PUBLIC_BASE_URL
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
@@ -105,6 +107,12 @@ def log_admin_page(settings: Settings) -> None:
         _logger.warning("admin page: off (%s)", admin.reason)
     else:
         _logger.info("admin page: off (%s)", admin.reason)
+    if public_base_url_malformed(settings):
+        _logger.warning(
+            "%s must be https://<host> with no path; ignored (display URLs on /admin use "
+            "the page's own address)",
+            PUBLIC_BASE_URL,
+        )
 
 
 @asynccontextmanager

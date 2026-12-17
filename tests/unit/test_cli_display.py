@@ -157,6 +157,29 @@ def test_add_prints_the_token_once_and_stores_its_hash_and_ciphertext(
     assert blob not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        pytest.param("https://frame.example.test/", "https://frame.example.test", id="set"),
+        pytest.param("http://frame.example.test", "https://<your-host>", id="malformed"),
+    ],
+)
+def test_add_prints_the_public_base_url_when_set(
+    cli: Cli, monkeypatch: pytest.MonkeyPatch, value: str, shown: str
+) -> None:
+    """AD2b, Q2: the printed URL starts with FRAMEFLOW_PUBLIC_BASE_URL when it is usable."""
+
+    monkeypatch.setenv("FRAMEFLOW_PUBLIC_BASE_URL", value)
+
+    result = _add(cli)
+
+    assert result.code == 0
+    assert (
+        f"display URL: {shown}/displays/smiths-kitchen/photo.jpg?token=<token above>"
+        in result.out.splitlines()
+    )
+
+
 def test_add_without_the_link_key_is_a_config_error_before_any_token(
     cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

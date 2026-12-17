@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Add display{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/displays">Displays</a> / Add display</p>
+<section class="card panel">
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  {% if libraries %}
+  <form method="post" action="/admin/displays/new">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="display_id">Display ID</label>
+    <input class="field" id="display_id" name="display_id" type="text" value="{{ entered_id }}" maxlength="64" autocomplete="off" spellcheck="false" required aria-describedby="display-id-hint">
+    <p class="hint" id="display-id-hint">letters, numbers, - and _; for example grandma-kitchen</p>
+    <label class="field-label" for="library_id">Library</label>
+    <select class="field" id="library_id" name="library_id" required>
+      {% for id, name in libraries %}
+      <option value="{{ id }}"{% if id == entered_library %} selected{% endif %}>{{ name }} ({{ id }})</option>
+      {% endfor %}
+    </select>
+    <p class="actions">
+      <button class="button" type="submit">Add display</button>
+      <a class="button quiet" href="/admin/displays">Cancel</a>
+    </p>
+  </form>
+  {% else %}
+  <p class="notice">No iCloud album library yet. Add one with <code>frameflow admin library add</code>, then come back. Displays of the default library are set in frameflow.env.</p>
+  {% endif %}
+</section>
+{% endblock %}

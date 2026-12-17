@@ -1,7 +1,9 @@
 # Admin Page Access
 
-FrameFlow has a read-only operator page at `https://<host>/admin`. It shows libraries, displays,
-sync state and settings. It never shows a token, an album link or a key.
+FrameFlow has an operator page at `https://<host>/admin`. It shows libraries, displays, sync
+state and settings, and it can add and remove displays of an iCloud album library and show or
+replace their URLs (see [Display URLs](#display-urls)). It never shows an admin token, an album
+link or a key.
 
 Two checks guard it (ADR-0015):
 
@@ -129,6 +131,40 @@ never stops FrameFlow, so the displays keep working.
    appears.
 4. Run the `/health` and `/displays/<id>/photo` checks from the
    [Deployment Guide](deploy-guide.md). Both must still pass.
+
+## Display URLs
+
+Displays of an iCloud album library (the displays table) can be managed on the Displays page.
+Displays in `FRAMEFLOW_DISPLAY_TOKENS` are listed but changed only in `frameflow.env`.
+
+- **Add display** asks for a display ID and a library, then shows the new display URL.
+- **Show URL** shows the stored URL again, with a Copy button. Each view logs one
+  `admin_action:` line with your email and the display ID, never the token.
+- **Make a new URL** replaces the token. The old URL stops working at once, so paste the new
+  one into DAKboard. Displays added before schema version 10 have no stored URL; making a new
+  URL stores one.
+- **Remove display** asks you to type the display ID. Its URL stops working on the next
+  request.
+
+These need `FRAMEFLOW_LINK_KEY`; without it the page says so and changes nothing. Every action
+is a form `POST`; a form left open across a restart says "This form expired" and changes
+nothing.
+
+**Where a URL starts.** Set the public address so shown URLs are right whatever address you
+opened the page from:
+
+```bash
+FRAMEFLOW_PUBLIC_BASE_URL=https://<host>
+```
+
+It must be `https://` plus a host (and optional port), with no path. Unset, the page builds the
+URL from its own address and says so under the URL. A malformed value is ignored, the Settings
+page shows `invalid (ignored)`, and startup logs a WARNING naming the setting (never its value).
+`frameflow admin display add` uses it too.
+
+**Accepted risk.** Anyone with both the database (or a backup) and `FRAMEFLOW_LINK_KEY` can read
+every display URL, as they can the album links. Keep backups of the database and the key apart
+([Backup and Restore](backup-restore.md)).
 
 ## Turning it off
 

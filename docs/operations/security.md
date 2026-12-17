@@ -216,8 +216,11 @@ docker compose exec frameflow frameflow admin display remove smiths-kitchen     
 token. It prints the token once, after the display is stored. It refuses an ID already used in
 `FRAMEFLOW_DISPLAY_TOKENS` or the table, and `--library default`. Displays added before schema
 version 10 have no stored URL (`list` shows `not stored`). `admin key rotate` re-encrypts
-stored display URLs together with the album links. To rotate a token, `remove` the display and `add` it again,
-then update the screen's URL. A removed token stops working on the next request.
+stored display URLs together with the album links. To rotate a token, use **Make a new URL** on
+the [admin page](admin-access.md#display-urls), or `remove` the display and `add` it again, then
+update the screen's URL. A removed token stops working on the next request. With
+`FRAMEFLOW_PUBLIC_BASE_URL` set, `display add` prints the URL with that address instead of
+`https://<your-host>`.
 
 Exit codes: `0` success, `1` failure, `2` usage error, `3` configuration error (missing or
 malformed key, missing or wrong-version database).

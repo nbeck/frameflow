@@ -491,10 +491,11 @@ def admin_data(tmp_path: Path) -> Iterator[AdminData]:
 
     connection = initialize_database(tmp_path / "admin-pages.db")
     data = AdminData(connection)
-    overrides = {
+    overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         get_library_repository: lambda: data.libraries,
         get_display_repository: lambda: data.displays,
         get_history_repository: lambda: data.history,
+        get_database_connection: lambda: connection,  # the display actions write here (AD2b)
     }
     saved = {key: app.dependency_overrides.get(key) for key in overrides}
     app.dependency_overrides.update(overrides)
