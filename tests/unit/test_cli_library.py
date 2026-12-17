@@ -380,7 +380,7 @@ def test_list_output_has_no_token(cli: Cli, env: Env) -> None:
     _add_smiths(cli)
     connection = sqlite3.connect(env.db)
     connection.execute("""
-        INSERT INTO photos (library_id, content_hash, file_size, width, height, image_format,
+        INSERT INTO photos (library_id, photo_key, file_size, width, height, image_format,
                             modified_at, provider_asset_id)
         VALUES ('smiths', 'h1', 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', 'a1')
         """)
@@ -413,7 +413,7 @@ def test_list_counts_only_available_photos_and_remove_counts_all(
     for content_hash, asset, available in (("h1", "a1", 1), ("h2", "a2", 0)):
         connection.execute(
             """
-            INSERT INTO photos (library_id, content_hash, file_size, width, height, image_format,
+            INSERT INTO photos (library_id, photo_key, file_size, width, height, image_format,
                                 modified_at, provider_asset_id, available)
             VALUES ('smiths', ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?, ?)
             """,
@@ -451,7 +451,7 @@ def test_schema_mismatch_exits_3_without_migrating(cli: Cli, env: Env) -> None:
     result = cli("library", "list")
 
     assert result.code == 3
-    assert "database schema v6 does not match this FrameFlow (v10)" in result.err
+    assert "database schema v6 does not match this FrameFlow (v11)" in result.err
     connection = sqlite3.connect(env.db)
     assert connection.execute("SELECT version FROM schema_version").fetchone() == (6,)
     connection.close()

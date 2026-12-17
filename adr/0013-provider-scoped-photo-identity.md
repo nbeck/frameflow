@@ -12,8 +12,8 @@ download URL only when it has to render a display JPEG.
 
 ADR-0012 defines identity for the local folder provider:
 
-- `Photo.id` is the SHA-256 of the file's bytes, stored as `photos.content_hash`, for the
-  photo's whole life.
+- `Photo.id` is the SHA-256 of the file's bytes, stored as `photos.content_hash` (renamed
+  `photos.photo_key` in schema v11, issue #146), for the photo's whole life.
 - A stored row's content hash is never rewritten.
 - `source_path IS NULL` means a photo is detached. Repository reads ignore detached rows,
   so `Photo.source_path` stays non-optional.
@@ -276,6 +276,8 @@ link from that album is recorded in this repository.
 - Renaming the column (for example to `photo_key`) is deferred. It would touch every query
   and the history foreign key for no behavior change. It is tracked as known tech debt in
   the build plan (`docs/roadmap/reference-mode.md`).
+- Done in RM8 (issue #146): schema v11 renames the column to `photos.photo_key`, and
+  `photo_history.photo_id` references `photos(photo_key)`. No behavior change.
 - The schema step (v7) is specified in the build plan, not here.
 
 ### Changes to ADR-0012's text (applied on acceptance, 2026-12-05)
@@ -319,7 +321,8 @@ ADR-0011's amendments. ADR-0012's body was not otherwise rewritten:
   - Legacy album identity: no longer deferred. See "Legacy provider `ss`" above (Accepted,
     issue #157).
   - Videos and Live Photos.
-  - Renaming `content_hash` (known tech debt in the build plan).
+  - Renaming `content_hash` (known tech debt in the build plan). Done in RM8 (schema v11,
+    issue #146).
   - Merging a family's history if it later moves between providers.
 
 ## Rejected alternatives

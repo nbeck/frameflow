@@ -11,7 +11,6 @@ from frameflow.infrastructure.logging import get_logger
 from .schema import (
     DEFAULT_LIBRARY_SQL,
     HISTORY_LOOKUP_INDEX_SQL,
-    PHOTOS_INDEXES_SQL,
     PHOTOS_PROVIDER_ASSET_INDEX_SQL,
     SCHEMA_VERSION,
 )
@@ -34,6 +33,17 @@ _V6_PHOTOS_COLUMNS = """
     available INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+"""
+
+# The photos indexes as shipped at v6, frozen for the v5 -> v6 rebuild. PHOTOS_INDEXES_SQL has
+# moved on (v11 renames content_hash to photo_key), and the rebuilt table still has
+# content_hash until the v11 step renames it.
+_V6_PHOTOS_INDEXES_SQL = """
+CREATE INDEX IF NOT EXISTS idx_photos_library_id
+ON photos(library_id);
+
+CREATE INDEX IF NOT EXISTS idx_photos_content_hash
+ON photos(content_hash);
 """
 
 # The libraries, displays and apple_pause tables as shipped at v7, frozen for the v6 -> v7
@@ -174,7 +184,7 @@ def _make_source_path_nullable(connection: sqlite3.Connection) -> None:
         connection.execute(_COPY_PHOTOS_SQL)
         connection.execute("DROP TABLE photos")
         connection.execute("ALTER TABLE photos_new RENAME TO photos")
-        _execute_statements(connection, PHOTOS_INDEXES_SQL)
+        _execute_statements(connection, _V6_PHOTOS_INDEXES_SQL)
         if sequence is not None:
             _restore_sequence(connection, int(sequence[0]))
 
@@ -261,6 +271,38 @@ def _add_display_token_ciphertext(connection: sqlite3.Connection) -> None:
         raise
 
 
+def _rename_content_hash_to_photo_key(connection: sqlite3.Connection) -> None:
+    """v10 -> v11: rename photos.content_hash to photo_key (#146, ADR-0013).
+
+    Reference rows store their provider-scoped Photo.id in this column, so content_hash
+    misnamed it. SQLite (3.25 or later, legacy_alter_table off) rewrites photo_history's
+    foreign key to the new name. SQLite has no RENAME INDEX, so the plain index is dropped and
+    created under the new name. The step aborts if the foreign key did not follow or
+    foreign_key_check reports any row. Like the v7 to v10 steps, it leaves its transaction
+    open so migrate() stamps v11 in the same commit.
+    """
+
+    connection.commit()
+    connection.execute("BEGIN")
+    try:
+        connection.execute("ALTER TABLE photos RENAME COLUMN content_hash TO photo_key")
+        connection.execute("DROP INDEX IF EXISTS idx_photos_content_hash")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_photos_photo_key ON photos(photo_key)")
+
+        foreign_keys = connection.execute("PRAGMA foreign_key_list(photo_history)").fetchall()
+        targets = [(str(row[2]), str(row[3]), str(row[4])) for row in foreign_keys]
+        if targets != [("photos", "photo_id", "photo_key")]:
+            raise MigrationError(
+                f"photo_history foreign key did not follow the rename to photo_key: {targets}"
+            )
+        violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise MigrationError(f"foreign_key_check failed after renaming photo_key: {violations}")
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def _execute_statements(connection: sqlite3.Connection, script: str) -> None:
     """Run each statement of a script without executescript, which would commit first."""
 
@@ -286,6 +328,7 @@ _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     7: _add_change_detection_columns,
     8: _add_history_lookup_index,
     9: _add_display_token_ciphertext,
+    10: _rename_content_hash_to_photo_key,
 }
 
 

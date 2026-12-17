@@ -602,7 +602,7 @@ def test_image_format(uti: str, expected: str) -> None:
 def _modified_at(world: World, asset_id: str) -> str:
     photo_id = reference_photo_id("ck", "smiths", asset_id)
     row = world.connection.execute(
-        "SELECT modified_at FROM photos WHERE content_hash = ?", (photo_id,)
+        "SELECT modified_at FROM photos WHERE photo_key = ?", (photo_id,)
     ).fetchone()
     assert row is not None
     return str(row[0])

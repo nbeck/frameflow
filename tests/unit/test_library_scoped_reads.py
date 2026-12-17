@@ -38,7 +38,7 @@ def _insert_reference(
     photo_id = _reference_id(library_id, asset_id)
     database.execute(
         "INSERT INTO photos (library_id, source_path, file_size, width, height, image_format,"
-        " modified_at, content_hash, available, provider_asset_id)"
+        " modified_at, photo_key, available, provider_asset_id)"
         " VALUES (?, NULL, 0, 0, 0, '', '', ?, ?, ?)",
         (library_id, photo_id, available, asset_id),
     )

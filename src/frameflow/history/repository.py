@@ -34,7 +34,7 @@ class RotationHistoryRepository:
             )
             SELECT ?, ?, ?
             WHERE EXISTS (
-                SELECT 1 FROM photos WHERE content_hash = ? AND library_id = ?
+                SELECT 1 FROM photos WHERE photo_key = ? AND library_id = ?
             )
             """,
             (
@@ -66,7 +66,7 @@ class RotationHistoryRepository:
             SELECT photo_id, client_name, displayed_at
             FROM photo_history
             WHERE client_name = ?
-            AND photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+            AND photo_id IN (SELECT photo_key FROM photos WHERE library_id = ?)
             ORDER BY displayed_at DESC
             LIMIT ?
             """,
@@ -95,7 +95,7 @@ class RotationHistoryRepository:
             SELECT photo_id, client_name, MAX(displayed_at) AS last_displayed_at
             FROM photo_history
             WHERE client_name = ?
-            AND photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+            AND photo_id IN (SELECT photo_key FROM photos WHERE library_id = ?)
             GROUP BY photo_id
             ORDER BY last_displayed_at DESC, photo_id
             """,

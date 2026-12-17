@@ -44,7 +44,7 @@ def _insert_reference(database: sqlite3.Connection, library_id: str, asset_id: s
     photo_id = f"ck-{digest}"
     database.execute(
         "INSERT INTO photos (library_id, source_path, file_size, width, height, image_format,"
-        " modified_at, content_hash, available, provider_asset_id)"
+        " modified_at, photo_key, available, provider_asset_id)"
         " VALUES (?, NULL, 0, 0, 0, '', '', ?, 1, ?)",
         (library_id, photo_id, asset_id),
     )
@@ -71,9 +71,7 @@ def _history(database: sqlite3.Connection) -> list[str]:
 
 
 def _available(database: sqlite3.Connection) -> list[tuple[str, int]]:
-    return database.execute(
-        "SELECT content_hash, available FROM photos ORDER BY content_hash"
-    ).fetchall()
+    return database.execute("SELECT photo_key, available FROM photos ORDER BY photo_key").fetchall()
 
 
 def test_display_in_one_library_never_sees_another(
@@ -107,7 +105,7 @@ def test_photo_deleted_before_recording_is_still_served_without_history(
     def prepare_then_sync_deletes(selected: Photo) -> Path:
         path = prepare(selected)
         # A sync removes the photo between selection and recording.
-        database.execute("DELETE FROM photos WHERE content_hash = ?", (selected.id,))
+        database.execute("DELETE FROM photos WHERE photo_key = ?", (selected.id,))
         database.commit()
         return path
 

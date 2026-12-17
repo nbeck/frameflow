@@ -8,7 +8,8 @@
 
 `Photo.id` is the SHA-256 of the file's bytes, stored as `photos.content_hash`.
 `photo_history.photo_id` references `photos(content_hash)` with `ON DELETE CASCADE` and no
-`ON UPDATE` action. `photos.source_path` is `NOT NULL UNIQUE`.
+`ON UPDATE` action. (Schema v11 renamed the column to `photos.photo_key`, issue #146; the
+rules below are unchanged.) `photos.source_path` is `NOT NULL UNIQUE`.
 
 Before this decision, when sync found new content at a stored path, it rewrote that row's
 `content_hash` in place (`INSERT … ON CONFLICT(source_path) DO UPDATE`). That breaks in two

@@ -128,7 +128,7 @@ def _photo(state: Actions, library_id: str, content_hash: str, display_id: str) 
     _set(
         state,
         """
-        INSERT INTO photos (library_id, content_hash, file_size, width, height, image_format,
+        INSERT INTO photos (library_id, photo_key, file_size, width, height, image_format,
                             modified_at, provider_asset_id)
         VALUES (?, ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?)
         """,

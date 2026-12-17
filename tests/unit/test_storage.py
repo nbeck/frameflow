@@ -19,7 +19,7 @@ def test_initialize_database_creates_schema(tmp_path: Path) -> None:
 
     try:
         assert database_path.exists()
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
 
         foreign_keys_enabled = connection.execute("PRAGMA foreign_keys").fetchone()
         assert foreign_keys_enabled == (1,)
@@ -32,7 +32,8 @@ def test_initialize_database_creates_schema(tmp_path: Path) -> None:
         }
 
         assert "idx_photos_library_id" in indexes
-        assert "idx_photos_content_hash" in indexes
+        assert "idx_photos_photo_key" in indexes
+        assert "idx_photos_content_hash" not in indexes
         assert "idx_photo_history_photo_id" in indexes
         assert "idx_photo_history_client_photo_time" in indexes
         assert "idx_photo_history_client_name" not in indexes
@@ -98,7 +99,7 @@ def test_migrate_adds_available_column_to_v4_database(tmp_path: Path) -> None:
 
     columns_after = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
     assert "available" in columns_after
-    assert get_schema_version(connection) == 10
+    assert get_schema_version(connection) == 11
     connection.close()
 
 
@@ -108,7 +109,7 @@ def test_migrate_skips_fresh_database(tmp_path: Path) -> None:
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(photos)").fetchall()}
         assert "available" in columns
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
     finally:
         connection.close()
 
@@ -154,7 +155,7 @@ def test_get_database_connection_initializes_schema_on_fresh_db(
     get_database_connection.cache_clear()
     try:
         conn = get_database_connection()
-        assert get_schema_version(conn) == 10
+        assert get_schema_version(conn) == 11
         result = conn.execute("SELECT COUNT(*) FROM photos").fetchone()
         assert result == (0,)
     finally:
@@ -167,7 +168,7 @@ def _insert_photo(
     connection: sqlite3.Connection, library_id: str, content_hash: str, asset_id: str | None
 ) -> None:
     connection.execute(
-        "INSERT INTO photos (library_id, source_path, content_hash, file_size, width, height,"
+        "INSERT INTO photos (library_id, source_path, photo_key, file_size, width, height,"
         " image_format, modified_at, provider_asset_id)"
         " VALUES (?, NULL, ?, 1, 1, 1, 'JPEG', '', ?)",
         (library_id, content_hash, asset_id),

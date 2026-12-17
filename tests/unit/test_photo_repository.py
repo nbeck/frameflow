@@ -297,7 +297,7 @@ def _display(database: sqlite3.Connection, photo_id: str) -> None:
 
 def _rows(database: sqlite3.Connection) -> list[tuple[str | None, str, int]]:
     return database.execute(
-        "SELECT source_path, content_hash, available FROM photos ORDER BY content_hash"
+        "SELECT source_path, photo_key, available FROM photos ORDER BY photo_key"
     ).fetchall()
 
 
@@ -344,7 +344,7 @@ def test_detached_photo_is_reattached_when_its_content_returns(tmp_path: Path) -
 
         # "new" was never displayed, so it is deleted; "old" is back on its own row.
         assert _rows(database) == [("/photos/a.jpg", "old", 1)]
-        assert database.execute("SELECT id FROM photos WHERE content_hash = 'old'").fetchone() == (
+        assert database.execute("SELECT id FROM photos WHERE photo_key = 'old'").fetchone() == (
             row_id,
         )
         assert database.execute("SELECT photo_id FROM photo_history").fetchall() == [("old",)]
@@ -731,7 +731,7 @@ def test_apply_rolls_back_on_integrity_error(tmp_path: Path) -> None:
     database = _reference_db(tmp_path)
     clash = reference_photo_id("ck", "smiths", "B")
     try:
-        # A local row that already holds the content_hash the new reference row needs.
+        # A local row that already holds the photo_key the new reference row needs.
         PhotoRepository(database).upsert(_photo(clash, "/photos/clash.jpg"))
 
         with pytest.raises(sqlite3.IntegrityError):

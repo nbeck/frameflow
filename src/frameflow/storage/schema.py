@@ -1,6 +1,6 @@
 """SQLite schema definitions for FrameFlow."""
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # source_path is NULL for a detached photo: one whose path now holds different content but
 # that keeps its ID and display history until its content reappears (ADR-0012).
@@ -8,12 +8,14 @@ SCHEMA_VERSION = 10
 # (ADR-0013). rendition_checksum and change_tag (v8) are the provider's change signals for a
 # reference row, NULL for local rows: when either changes, the display JPEG is re-rendered
 # (ADR-0013, rule 3). Reference rows store the photo's date in modified_at. Columns added by
-# ALTER TABLE come last, in the order their steps append them.
+# ALTER TABLE come last, in the order their steps append them. photo_key holds Photo.id: the
+# SHA-256 of the file for a local row (ADR-0012), the provider-scoped ID for a reference row
+# (ADR-0013). It was named content_hash until v11 (#146).
 PHOTOS_TABLE_COLUMNS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     library_id TEXT NOT NULL,
     source_path TEXT UNIQUE,
-    content_hash TEXT NOT NULL UNIQUE,
+    photo_key TEXT NOT NULL UNIQUE,
     file_size INTEGER NOT NULL,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
@@ -31,8 +33,8 @@ PHOTOS_INDEXES_SQL = """
 CREATE INDEX IF NOT EXISTS idx_photos_library_id
 ON photos(library_id);
 
-CREATE INDEX IF NOT EXISTS idx_photos_content_hash
-ON photos(content_hash);
+CREATE INDEX IF NOT EXISTS idx_photos_photo_key
+ON photos(photo_key);
 """
 
 # Reference rows are matched by (library_id, provider_asset_id) (ADR-0013, rule 4). Local rows
@@ -118,7 +120,7 @@ CREATE TABLE IF NOT EXISTS photo_history (
     photo_id TEXT NOT NULL,
     displayed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     client_name TEXT NOT NULL,
-    FOREIGN KEY(photo_id) REFERENCES photos(content_hash) ON DELETE CASCADE
+    FOREIGN KEY(photo_id) REFERENCES photos(photo_key) ON DELETE CASCADE
 );
 
 {photos_indexes}

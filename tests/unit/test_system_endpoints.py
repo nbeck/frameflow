@@ -396,7 +396,7 @@ def test_status_lists_libraries_without_links_tokens_or_asset_ids(tmp_path: Path
     )
     connection.execute(
         "INSERT INTO photos (library_id, source_path, file_size, width, height, image_format,"
-        " modified_at, content_hash, available, provider_asset_id)"
+        " modified_at, photo_key, available, provider_asset_id)"
         " VALUES ('test', NULL, 0, 0, 0, '', '', 'ck-synthetic', 1, ?)",
         (asset_id,),
     )
