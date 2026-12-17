@@ -1,7 +1,9 @@
-"""Display repository: reference-library displays and their token digests (ADR-0014).
+"""Display repository: reference-library displays and their tokens (ADR-0014, ADR-0015).
 
-Only the SHA-256 hex digest of a display token is stored; this module never sees a token.
-Displays of the default library are configured in FRAMEFLOW_DISPLAY_TOKENS, not here.
+A display authenticates by the SHA-256 hex digest of its token. Since v10 the token is also
+stored encrypted (token_ciphertext, encrypted by the caller), so the operator page can show
+the URL again; this module never sees a plaintext token. Displays of the default library are
+configured in FRAMEFLOW_DISPLAY_TOKENS, not here.
 """
 
 from __future__ import annotations
@@ -20,6 +22,14 @@ class DisplayExistsError(Exception):
         self.display_id = display_id
 
 
+class DisplayChangedError(Exception):
+    """A stored display URL changed (or vanished) while it was being replaced."""
+
+    def __init__(self, display_id: str) -> None:
+        super().__init__(f"display '{display_id}' changed during the update; nothing was written")
+        self.display_id = display_id
+
+
 class NoSuchLibraryError(LookupError):
     """Raised when a display is added for a library that is not stored (or is default)."""
 
@@ -28,14 +38,24 @@ class NoSuchLibraryError(LookupError):
         self.library_id = library_id
 
 
+_COLUMNS = "display_id, library_id, token_sha256, created_at, token_ciphertext"
+
+
 @dataclass(frozen=True)
 class DisplayRow:
-    """One stored display. The digest is left out of repr so it never reaches a log."""
+    """One stored display. Digest and ciphertext are left out of repr so they never reach a log."""
 
     display_id: str
     library_id: str
     token_sha256: str = field(repr=False)
     created_at: str = ""
+    token_ciphertext: str | None = field(default=None, repr=False)
+
+    @property
+    def url_stored(self) -> bool:
+        """True if the display's URL is stored encrypted and can be shown again."""
+
+        return self.token_ciphertext is not None
 
 
 class DisplayRepository:
@@ -48,8 +68,7 @@ class DisplayRepository:
         """Return the display with this ID, or None. One primary-key lookup."""
 
         row = self._connection.execute(
-            "SELECT display_id, library_id, token_sha256, created_at "
-            "FROM displays WHERE display_id = ?",
+            f"SELECT {_COLUMNS} FROM displays WHERE display_id = ?",  # noqa: S608 (constant)
             (display_id,),
         ).fetchone()
         return None if row is None else _to_row(row)
@@ -58,8 +77,7 @@ class DisplayRepository:
         """Return every stored display, ordered by ID."""
 
         rows = self._connection.execute(
-            "SELECT display_id, library_id, token_sha256, created_at "
-            "FROM displays ORDER BY display_id"
+            f"SELECT {_COLUMNS} FROM displays ORDER BY display_id"  # noqa: S608 (constant)
         ).fetchall()
         return [_to_row(row) for row in rows]
 
@@ -69,8 +87,25 @@ class DisplayRepository:
         rows = self._connection.execute("SELECT display_id FROM displays").fetchall()
         return {str(row[0]) for row in rows}
 
-    def add(self, display_id: str, library_id: str, token_sha256: str) -> None:
+    def ciphertexts(self) -> dict[str, str]:
+        """Return every stored display URL blob by display ID (key rotation)."""
+
+        rows = self._connection.execute(
+            "SELECT display_id, token_ciphertext FROM displays WHERE token_ciphertext IS NOT NULL"
+        ).fetchall()
+        return {str(row[0]): str(row[1]) for row in rows}
+
+    def add(
+        self,
+        display_id: str,
+        library_id: str,
+        token_sha256: str,
+        token_ciphertext: str | None = None,
+    ) -> None:
         """Store a display for a reference library, in one BEGIN IMMEDIATE transaction.
+
+        token_ciphertext is the token encrypted for this display ID; digest and ciphertext
+        are written together. None stores the digest only (URL not stored).
 
         Raises NoSuchLibraryError if the library is not stored or is the default library,
         and DisplayExistsError if the display ID is taken. Nothing is written in either case.
@@ -86,8 +121,9 @@ class DisplayRepository:
             if exists is None:
                 raise NoSuchLibraryError(library_id)
             self._connection.execute(
-                "INSERT INTO displays (display_id, library_id, token_sha256) VALUES (?, ?, ?)",
-                (display_id, library_id, token_sha256),
+                "INSERT INTO displays (display_id, library_id, token_sha256, token_ciphertext)"
+                " VALUES (?, ?, ?, ?)",
+                (display_id, library_id, token_sha256, token_ciphertext),
             )
         except sqlite3.IntegrityError as exc:
             self._connection.rollback()
@@ -99,6 +135,29 @@ class DisplayRepository:
             self._connection.rollback()
             raise
         self._connection.commit()
+
+    def replace_token(self, display_id: str, token_sha256: str, token_ciphertext: str) -> bool:
+        """Swap a display's digest and stored URL together (Make a new URL, ADR-0015).
+
+        One BEGIN IMMEDIATE transaction; the old token stops working when it commits. Returns
+        False, writing nothing, if there is no such display.
+        """
+
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = self._connection.execute(
+                "UPDATE displays SET token_sha256 = ?, token_ciphertext = ?,"
+                " updated_at = CURRENT_TIMESTAMP WHERE display_id = ?",
+                (token_sha256, token_ciphertext, display_id),
+            )
+        except sqlite3.IntegrityError:
+            self._connection.rollback()
+            raise sqlite3.IntegrityError("display could not be stored") from None
+        except BaseException:
+            self._connection.rollback()
+            raise
+        self._connection.commit()
+        return cursor.rowcount > 0
 
     def remove(self, display_id: str) -> bool:
         """Delete a display. Returns False if there was no such display."""
@@ -121,4 +180,5 @@ def _to_row(row: tuple[object, ...]) -> DisplayRow:
         library_id=str(row[1]),
         token_sha256=str(row[2]),
         created_at=str(row[3]),
+        token_ciphertext=None if row[4] is None else str(row[4]),
     )

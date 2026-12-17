@@ -1,6 +1,6 @@
 """SQLite schema definitions for FrameFlow."""
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # source_path is NULL for a detached photo: one whose path now holds different content but
 # that keeps its ID and display history until its content reappears (ADR-0012).
@@ -45,7 +45,10 @@ WHERE provider_asset_id IS NOT NULL
 
 # Libraries, reference-library displays and the global Apple pause (ADR-0014). Portable SQL
 # only: no BLOB, JSON or regex types. link_token_enc is base64 text. The library ID's slug
-# format is checked in Python (frameflow.domain.models.Library).
+# format is checked in Python (frameflow.domain.models.Library). displays.token_ciphertext (v10)
+# is the display token encrypted under FRAMEFLOW_LINK_KEY with AAD display:<display_id>, base64
+# text, NULL for a display whose URL is not stored (ADR-0015); it is appended last, as its
+# ALTER TABLE step adds it.
 LIBRARIES_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS libraries (
     id TEXT NOT NULL PRIMARY KEY,
@@ -68,6 +71,7 @@ CREATE TABLE IF NOT EXISTS displays (
     token_sha256 TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    token_ciphertext TEXT,
     FOREIGN KEY(library_id) REFERENCES libraries(id) ON DELETE CASCADE
 );
 

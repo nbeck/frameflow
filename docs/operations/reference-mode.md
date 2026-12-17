@@ -225,12 +225,13 @@ prompt. It never takes a key as an argument, and it prints only counts and key v
    ```
 
    Paste the new key at the prompt. Expect
-   `dry run: <n> links would be rotated from key version 1 to 2; nothing written`.
+   `dry run: <n> links and <m> display URLs would be rotated from key version 1 to 2; nothing written`.
 4. Run it for real: the same block without `--dry-run`. It copies the database to
    `frameflow.db.keyrot-v<old version>.bak` in the volume (never overwriting a backup; it
-   refuses if that file exists), then rewrites every link in one transaction. If any link
-   fails to decrypt, or any write fails, nothing is changed. Expect
-   `rotated <n> links from key version 1 to 2`. It refuses links that use mixed key versions.
+   refuses if that file exists), then rewrites every link and every stored display URL in one
+   transaction. If any of them fails to decrypt, or any write fails, nothing is changed.
+   Expect `rotated <n> links and <m> display URLs from key version 1 to 2`. It refuses stored
+   values that use mixed key versions.
 5. Swap the key: edit `~/frameflow/frameflow.env` and replace the `FRAMEFLOW_LINK_KEY` value
    with the new key. Keep the old key until step 6 passes.
 6. Start: `docker compose up -d`, then check `docker compose logs frameflow` shows no

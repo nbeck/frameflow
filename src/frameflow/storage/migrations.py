@@ -11,7 +11,6 @@ from frameflow.infrastructure.logging import get_logger
 from .schema import (
     DEFAULT_LIBRARY_SQL,
     HISTORY_LOOKUP_INDEX_SQL,
-    LIBRARIES_TABLES_SQL,
     PHOTOS_INDEXES_SQL,
     PHOTOS_PROVIDER_ASSET_INDEX_SQL,
     SCHEMA_VERSION,
@@ -35,6 +34,45 @@ _V6_PHOTOS_COLUMNS = """
     available INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+"""
+
+# The libraries, displays and apple_pause tables as shipped at v7, frozen for the v6 -> v7
+# step. LIBRARIES_TABLES_SQL has moved on (v10 appends displays.token_ciphertext), and a v6
+# database that got the newer table at v7 would fail the v10 ALTER with a duplicate column.
+_V7_LIBRARIES_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS libraries (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('local', 'ck', 'ss')),
+    link_token_enc TEXT,
+    provider_state TEXT,
+    status TEXT NOT NULL DEFAULT 'ok'
+        CHECK (status IN ('ok', 'degraded', 'revoked', 'throttled')),
+    status_detail TEXT,
+    throttled_until TEXT,
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS displays (
+    display_id TEXT NOT NULL PRIMARY KEY,
+    library_id TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(library_id) REFERENCES libraries(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_displays_library_id
+ON displays(library_id);
+
+CREATE TABLE IF NOT EXISTS apple_pause (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    paused_until TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 # The v5 -> v6 copy names every column, because a database that came from v4 has
@@ -162,7 +200,7 @@ def _add_libraries(connection: sqlite3.Connection) -> None:
     connection.commit()
     connection.execute("BEGIN")
     try:
-        _execute_statements(connection, LIBRARIES_TABLES_SQL)
+        _execute_statements(connection, _V7_LIBRARIES_TABLES_SQL)
         connection.execute("ALTER TABLE photos ADD COLUMN provider_asset_id TEXT")
         connection.execute(PHOTOS_PROVIDER_ASSET_INDEX_SQL)
         connection.execute(DEFAULT_LIBRARY_SQL)
@@ -206,6 +244,23 @@ def _add_history_lookup_index(connection: sqlite3.Connection) -> None:
         raise
 
 
+def _add_display_token_ciphertext(connection: sqlite3.Connection) -> None:
+    """v9 -> v10: displays.token_ciphertext, the display URL stored encrypted (ADR-0015).
+
+    NULL for every existing display ("URL not stored"); each still authenticates by its
+    token_sha256. Like the v7 to v9 steps, the step leaves its transaction open so migrate()
+    stamps v10 in the same commit.
+    """
+
+    connection.commit()
+    connection.execute("BEGIN")
+    try:
+        connection.execute("ALTER TABLE displays ADD COLUMN token_ciphertext TEXT")
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def _execute_statements(connection: sqlite3.Connection, script: str) -> None:
     """Run each statement of a script without executescript, which would commit first."""
 
@@ -230,6 +285,7 @@ _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     6: _add_libraries,
     7: _add_change_detection_columns,
     8: _add_history_lookup_index,
+    9: _add_display_token_ciphertext,
 }
 
 

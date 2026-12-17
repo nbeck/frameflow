@@ -7,7 +7,13 @@ from .database import (
     initialize_database,
     open_existing,
 )
-from .displays import DisplayExistsError, DisplayRepository, DisplayRow, NoSuchLibraryError
+from .displays import (
+    DisplayChangedError,
+    DisplayExistsError,
+    DisplayRepository,
+    DisplayRow,
+    NoSuchLibraryError,
+)
 from .libraries import (
     LibraryExistsError,
     LibraryLimitError,
@@ -31,6 +37,7 @@ __all__ = [
     "DEFAULT_LIBRARY_ID",
     "ApplePauseStore",
     "DatabaseUnavailableError",
+    "DisplayChangedError",
     "DisplayExistsError",
     "DisplayRepository",
     "DisplayRow",

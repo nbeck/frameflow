@@ -7,12 +7,20 @@ from pydantic import SecretStr
 
 from frameflow.config import ConfigurationError
 from frameflow.security import (
+    DisplayTokenDecryptError,
+    KeyRing,
     LinkCipher,
+    LinkCryptoError,
     LinkDecryptError,
     UnknownKeyVersionError,
     decode_link_key,
 )
-from frameflow.security.link_crypto import NONCE_BYTES, TAG_BYTES, cipher_from_key
+from frameflow.security.link_crypto import (
+    NONCE_BYTES,
+    TAG_BYTES,
+    cipher_from_key,
+    display_blob_version,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -142,3 +150,105 @@ def test_malformed_key_is_refused_without_echo(value: str) -> None:
     assert info.value.__cause__ is None
     if value:
         assert value not in str(info.value)
+
+
+# Display URLs (ADR-0015, AD2a): AAD display:<display_id>
+
+DISPLAY_TOKEN = "DISPTOKENSYNTH0123456789abcdefgh"  # noqa: S105 - synthetic
+
+
+def _display_secret_free(text: str, blob: str = "") -> None:
+    _secret_free(text, blob)
+    assert DISPLAY_TOKEN not in text
+
+
+def test_display_token_round_trip() -> None:
+    cipher = LinkCipher(KEY)
+    blob = cipher.encrypt_display_token("smiths-kitchen", DISPLAY_TOKEN)
+
+    assert cipher.decrypt_display_token("smiths-kitchen", blob) == DISPLAY_TOKEN
+    assert DISPLAY_TOKEN not in blob
+    assert display_blob_version("smiths-kitchen", blob) == 1
+
+
+def test_display_blob_copied_to_another_display_fails() -> None:
+    cipher = LinkCipher(KEY)
+    blob = cipher.encrypt_display_token("smiths-kitchen", DISPLAY_TOKEN)
+
+    with pytest.raises(DisplayTokenDecryptError, match="display 'smiths-hall'") as info:
+        cipher.decrypt_display_token("smiths-hall", blob)
+
+    assert info.value.display_id == "smiths-hall"
+    assert info.value.__cause__ is None
+    _display_secret_free(str(info.value), blob)
+
+
+def test_display_and_link_blobs_never_decrypt_as_each_other() -> None:
+    """`smiths` is a valid library ID and display ID; the AAD prefixes keep them apart."""
+
+    cipher = LinkCipher(KEY)
+    display_blob = cipher.encrypt_display_token("smiths", DISPLAY_TOKEN)
+    link_blob = cipher.encrypt("smiths", TOKEN)
+
+    with pytest.raises(LinkDecryptError):
+        cipher.decrypt("smiths", display_blob)
+    with pytest.raises(DisplayTokenDecryptError):
+        cipher.decrypt_display_token("smiths", link_blob)
+
+
+def test_display_wrong_key_fails_without_secret_in_message() -> None:
+    blob = LinkCipher(KEY).encrypt_display_token("smiths-kitchen", DISPLAY_TOKEN)
+
+    with pytest.raises(DisplayTokenDecryptError) as info:
+        LinkCipher(OTHER_KEY).decrypt_display_token("smiths-kitchen", blob)
+
+    error = info.value
+    assert isinstance(error, LinkCryptoError)
+    assert error.__suppress_context__ is True
+    for text in (str(error), repr(error), str(error.__context__), repr(error.__context__)):
+        _display_secret_free(text, blob)
+
+
+@pytest.mark.parametrize("display_id", ["", "bad id!", "a" * 65, "x:y"])
+def test_display_methods_refuse_an_invalid_display_id(display_id: str) -> None:
+    cipher = LinkCipher(KEY)
+    blob = cipher.encrypt_display_token("ok", DISPLAY_TOKEN)
+
+    with pytest.raises(ValueError):
+        cipher.encrypt_display_token(display_id, DISPLAY_TOKEN)
+    with pytest.raises((ValueError, LinkCryptoError)):
+        cipher.decrypt_display_token(display_id, blob)
+
+
+def test_display_unknown_key_version_names_the_display() -> None:
+    raw = bytearray(base64.b64decode(LinkCipher(KEY).encrypt_display_token("hall", DISPLAY_TOKEN)))
+    raw[0] = 7
+    blob = base64.b64encode(bytes(raw)).decode()
+
+    with pytest.raises(UnknownKeyVersionError, match="display 'hall'") as info:
+        LinkCipher(KEY).decrypt_display_token("hall", blob)
+
+    assert info.value.display_id == "hall"
+    assert "version 7" in str(info.value)
+    _display_secret_free(str(info.value), blob)
+
+
+@pytest.mark.parametrize("blob", ["", "not base64!", base64.b64encode(b"\x01").decode()])
+def test_display_bad_blob_is_a_clean_error(blob: str) -> None:
+    with pytest.raises(DisplayTokenDecryptError) as info:
+        LinkCipher(KEY).decrypt_display_token("hall", blob)
+    assert info.value.__cause__ is None
+    with pytest.raises(DisplayTokenDecryptError):
+        display_blob_version("hall", blob)
+
+
+def test_keyring_display_methods_read_old_and_write_newest() -> None:
+    ring = KeyRing({1: KEY, 2: OTHER_KEY})
+    old_blob = LinkCipher(KEY, 1).encrypt_display_token("hall", DISPLAY_TOKEN)
+
+    assert ring.decrypt_display_token("hall", old_blob) == DISPLAY_TOKEN
+    new_blob = ring.encrypt_display_token("hall", DISPLAY_TOKEN)
+    assert display_blob_version("hall", new_blob) == 2
+    assert LinkCipher(OTHER_KEY, 2).decrypt_display_token("hall", new_blob) == DISPLAY_TOKEN
+    with pytest.raises(UnknownKeyVersionError):
+        KeyRing({2: OTHER_KEY}).decrypt_display_token("hall", old_blob)

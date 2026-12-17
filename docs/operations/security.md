@@ -199,19 +199,24 @@ link parser is strict, and its errors are fixed text that never repeats what was
 For what differs for a legacy album (poll cost, revoke detection), see the
 [reference mode runbook](reference-mode.md#legacy-shared-albums).
 
-Displays of a reference library live in the displays table, which stores only the SHA-256 of
-each token. Displays of the `default` library stay in `FRAMEFLOW_DISPLAY_TOKENS`; a display ID
-may be in one place only, and startup fails if it is in both.
+Displays of a reference library live in the displays table. It stores the SHA-256 of each
+token, which is what requests are checked against, and the token encrypted under
+`FRAMEFLOW_LINK_KEY` (AES-256-GCM, bound to the display ID), so the admin page can show the
+display URL again. A ciphertext copied to another display ID does not decrypt. Displays of the
+`default` library stay in `FRAMEFLOW_DISPLAY_TOKENS`; a display ID may be in one place only,
+and startup fails if it is in both.
 
 ```bash
 docker compose exec frameflow frameflow admin display add smiths-kitchen --library smiths   # prints the token once
-docker compose exec frameflow frameflow admin display list                                 # ID, library, created; never tokens
+docker compose exec frameflow frameflow admin display list                                 # ID, library, URL stored or not, created; never tokens
 docker compose exec frameflow frameflow admin display remove smiths-kitchen                # asks you to type the ID
 ```
 
-`display add` prints the token once, after the display is stored; store it then, because it
-cannot be shown again. It refuses an ID already used in `FRAMEFLOW_DISPLAY_TOKENS` or the
-table, and `--library default`. To rotate a token, `remove` the display and `add` it again,
+`display add` needs `FRAMEFLOW_LINK_KEY`; without it, it exits with code `3` before making a
+token. It prints the token once, after the display is stored. It refuses an ID already used in
+`FRAMEFLOW_DISPLAY_TOKENS` or the table, and `--library default`. Displays added before schema
+version 10 have no stored URL (`list` shows `not stored`). `admin key rotate` re-encrypts
+stored display URLs together with the album links. To rotate a token, `remove` the display and `add` it again,
 then update the screen's URL. A removed token stops working on the next request.
 
 Exit codes: `0` success, `1` failure, `2` usage error, `3` configuration error (missing or
@@ -227,25 +232,18 @@ redacts the token and any URL from error messages before logging them.
 
 ## Cloudflare Access (optional extra layer)
 
-Cloudflare Access can sit in front of FrameFlow as defence in depth. It does not replace
+Cloudflare Access sits in front of the operator page only (ADR-0015). It does not replace
 FrameFlow's tokens.
 
-- **Admin routes:** create an Access application for the FrameFlow hostname with an identity
-  policy (for example, your email address). Scripts then need an Access
-  [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/)
-  (`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers) on a policy whose action is
-  **Service Auth**, in addition to FrameFlow's admin token.
-- **Display path:** DAKboard cannot complete an Access login, and it has no documented way to
-  send service-token headers. Create a second Access application scoped to
-  `<hostname>/displays/` with a **Bypass** policy. Cloudflare documents that Bypass
-  "does not enforce any Access security controls and requests are not logged"
-  ([policies](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)).
-  On that path, the FrameFlow display token is the only control.
-
-If the Bypass ever stops applying, the display shows a broken image. Nothing is exposed.
-
-The read-only operator page at `/admin` uses its own Access application and a separate
-cloudflared rule. See [Admin Page Access](admin-access.md).
+- **Admin page:** one Access application scoped to `<hostname>/admin`, with an identity policy
+  (for example, your email address), plus a cloudflared rule for `/admin` and FrameFlow's own
+  check of the Access JWT. See [Admin Page Access](admin-access.md).
+- **Display path:** `/displays/` is never behind Access, so it needs no Bypass application.
+  DAKboard cannot complete an Access login, and it has no documented way to send
+  service-token headers. On that path, the FrameFlow display token is the only control.
+- **Admin API routes** (`/sync`, `/status` and the others) keep FrameFlow's admin token. Run
+  them on the Mac against `http://127.0.0.1:8000`, and block them on the public hostname with
+  the WAF rule in [Optional hardening](deploy-guide.md#optional-hardening).
 
 ## Network binding
 

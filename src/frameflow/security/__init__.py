@@ -1,6 +1,7 @@
 """Link encryption and share-link parsing for reference libraries (ADR-0014)."""
 
 from .link_crypto import (
+    DisplayTokenDecryptError,
     KeyRing,
     LinkCipher,
     LinkCryptoError,
@@ -11,6 +12,7 @@ from .link_crypto import (
 from .share_link import LinkFormatError, ShareLink, parse_share_link
 
 __all__ = [
+    "DisplayTokenDecryptError",
     "KeyRing",
     "LinkCipher",
     "LinkCryptoError",

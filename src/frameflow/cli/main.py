@@ -19,8 +19,9 @@ from pydantic import ValidationError
 
 from frameflow.config import ConfigurationError, Settings, link_key, load_settings
 from frameflow.infrastructure.logging import redact_secrets
-from frameflow.security import LinkCipher, LinkDecryptError
-from frameflow.security.link_crypto import KEY_VERSION, blob_version, cipher_from_key
+from frameflow.security import LinkCipher
+from frameflow.security.link_crypto import cipher_from_key
+from frameflow.security.stored_links import stored_key_version
 from frameflow.storage import DatabaseUnavailableError, open_existing
 
 EXIT_OK = 0
@@ -75,24 +76,15 @@ class Context:
                 raise CliError(f"invalid settings: {', '.join(names)}", EXIT_CONFIG) from None
         return self._settings
 
-    def cipher(self) -> LinkCipher:
+    def cipher(self, purpose: str = "store a link") -> LinkCipher:
         """Return the link cipher. Called before any link is read, so a bad key costs nothing."""
 
         key = link_key(self.settings)
         if key is None:
-            raise CliError("FRAMEFLOW_LINK_KEY is required to store a link", EXIT_CONFIG)
+            raise CliError(f"FRAMEFLOW_LINK_KEY is required to {purpose}", EXIT_CONFIG)
         self.secrets.append(key.get_secret_value())
-        # New links use the key version the stored ones already carry (after a rotation).
-        rows = self.connection().execute(
-            "SELECT id, link_token_enc FROM libraries WHERE link_token_enc IS NOT NULL"
-        )
-        versions: list[int] = []
-        for row in rows:
-            try:
-                versions.append(blob_version(str(row[0]), str(row[1])))
-            except LinkDecryptError:
-                continue  # an unreadable blob is reported when that link is read, not here
-        return cipher_from_key(key, max(versions, default=KEY_VERSION))
+        # New blobs use the key version the stored ones already carry (after a rotation).
+        return cipher_from_key(key, stored_key_version(self.connection()))
 
     def connection(self) -> sqlite3.Connection:
         if self._connection is None:

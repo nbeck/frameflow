@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import builtins
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
 from frameflow.domain import Library
 
+from .displays import DisplayChangedError
 from .photos import AVAILABLE_RULE
 from .schema import DEFAULT_LIBRARY_ID
 
@@ -227,12 +229,18 @@ class LibraryRepository:
         self._connection.commit()
         return cursor.rowcount > 0
 
-    def replace_links(self, changes: dict[str, tuple[str, str]]) -> None:
-        """Swap stored links in one BEGIN IMMEDIATE transaction (key rotation, RM7c).
+    def replace_links(
+        self,
+        changes: dict[str, tuple[str, str]],
+        display_changes: Mapping[str, tuple[str, str]] | None = None,
+    ) -> None:
+        """Swap stored links and display URLs in one BEGIN IMMEDIATE transaction (key rotation).
 
-        changes maps a library ID to (expected current blob, new blob). If any row is missing
-        or no longer holds its expected blob, nothing is written and LinkChangedError is
-        raised. Only link_token_enc changes: status, state and sync times are untouched.
+        changes maps a library ID to (expected current blob, new blob); display_changes maps a
+        display ID to (expected current token_ciphertext, new one). If any row is missing or
+        no longer holds its expected blob, nothing is written in either table and
+        LinkChangedError or DisplayChangedError is raised. Only link_token_enc and
+        token_ciphertext change: status, state, sync times and token digests are untouched.
         """
 
         self._connection.execute("BEGIN IMMEDIATE")
@@ -245,6 +253,14 @@ class LibraryRepository:
                 )
                 if cursor.rowcount != 1:
                     raise LinkChangedError(library_id)
+            for display_id, (expected, replacement) in (display_changes or {}).items():
+                cursor = self._connection.execute(
+                    "UPDATE displays SET token_ciphertext = ? WHERE display_id = ?"
+                    " AND token_ciphertext IS ?",
+                    (replacement, display_id, expected),
+                )
+                if cursor.rowcount != 1:
+                    raise DisplayChangedError(display_id)
         except BaseException:
             self._connection.rollback()
             raise

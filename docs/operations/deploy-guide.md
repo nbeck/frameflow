@@ -520,8 +520,8 @@ display's photos. Cloudflare records full request URLs, including that token, in
 analytics. See [Security Operations](security.md) for where tokens can leak and how to
 rotate one.
 
-- **Cloudflare Access** can protect admin routes on the hostname with an identity login, with
-  a separate Bypass application for `/displays/`, because DAKboard cannot log in. See
+- **Cloudflare Access** protects the [admin page](admin-access.md) with an identity login.
+  The Access application covers `/admin` only, so `/displays/` never meets Access. See
   [Cloudflare Access](security.md#cloudflare-access-optional-extra-layer).
 - **WAF custom rule:** you can run admin commands on the Mac itself against
   `http://127.0.0.1:8000`, so the public hostname only needs `/health`, `/displays/`, the

@@ -6,7 +6,41 @@ import sqlite3
 
 from frameflow.config import ConfigurationError, Settings, link_key
 
-from .link_crypto import LinkCryptoError, cipher_from_key
+from .link_crypto import (
+    KEY_VERSION,
+    LinkCryptoError,
+    blob_version,
+    cipher_from_key,
+    display_blob_version,
+)
+
+
+def stored_key_version(connection: sqlite3.Connection) -> int:
+    """Return the key version the stored blobs carry: links and display URLs (ADR-0015).
+
+    A new blob is written at this version, so after a rotation it matches the rest and the
+    next rotation does not refuse with mixed versions. With nothing stored it is KEY_VERSION.
+    An unreadable blob is skipped here; it is reported when it is read.
+    """
+
+    versions: list[int] = []
+    links = connection.execute(
+        "SELECT id, link_token_enc FROM libraries WHERE link_token_enc IS NOT NULL"
+    )
+    for row in links:
+        try:
+            versions.append(blob_version(str(row[0]), str(row[1])))
+        except LinkCryptoError:
+            continue
+    displays = connection.execute(
+        "SELECT display_id, token_ciphertext FROM displays WHERE token_ciphertext IS NOT NULL"
+    )
+    for row in displays:
+        try:
+            versions.append(display_blob_version(str(row[0]), str(row[1])))
+        except LinkCryptoError:
+            continue
+    return max(versions, default=KEY_VERSION)
 
 
 def verify_stored_links(settings: Settings, connection: sqlite3.Connection) -> int:

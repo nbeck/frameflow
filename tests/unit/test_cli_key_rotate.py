@@ -1,6 +1,8 @@
-"""`frameflow admin key rotate` (ADR-0014, RM7c). Synthetic links and keys only; no network."""
+"""`frameflow admin key rotate` (ADR-0014, RM7c; display URLs ADR-0015, AD2a). Synthetic links,
+tokens and keys only; no network."""
 
 import base64
+import hashlib
 import io
 import logging
 import sqlite3
@@ -13,7 +15,12 @@ import pytest
 from frameflow.cli.main import run
 from frameflow.domain import Library
 from frameflow.security import KeyRing, LinkCipher
-from frameflow.storage import LibraryRepository, initialize_database, open_existing
+from frameflow.storage import (
+    DisplayRepository,
+    LibraryRepository,
+    initialize_database,
+    open_existing,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,7 +35,11 @@ TOKENS = {
 }
 PROVIDERS = {"smiths": "ck", "joneses": "ck", "lees": "ss"}  # one legacy shared album row
 SS_STATE = '{"partition_host": "p42-sharedstreams.icloud.com", "sync_token": "SYNTH-CTAG-0001"}'
-SECRET_MARKERS = (OLD_B64, NEW_B64, "OLDKEYSY", "NEWKEYSY", "TOKENSYNTH")
+DISPLAY_TOKENS = {
+    "smiths-kitchen": "DISPSYNTHKITCHEN0123456789abcdef",
+    "joneses-hall": "DISPSYNTHHALL0123456789abcdefgh",
+}
+SECRET_MARKERS = (OLD_B64, NEW_B64, "OLDKEYSY", "NEWKEYSY", "TOKENSYNTH", "DISPSYNTH")
 
 
 class FakeStdin(io.StringIO):
@@ -59,7 +70,12 @@ class Env:
     db: Path
 
 
-def _seed(db: Path, version: int = 1, tokens: dict[str, str] = TOKENS) -> None:
+def _seed(
+    db: Path,
+    version: int = 1,
+    tokens: dict[str, str] = TOKENS,
+    displays: dict[str, str] = DISPLAY_TOKENS,
+) -> None:
     connection = initialize_database(db)
     repository = LibraryRepository(connection)
     cipher = LinkCipher(OLD_KEY, version)
@@ -75,6 +91,20 @@ def _seed(db: Path, version: int = 1, tokens: dict[str, str] = TOKENS) -> None:
         )
     connection.execute("UPDATE libraries SET provider_state = ? WHERE provider = 'ss'", (SS_STATE,))
     connection.commit()
+    if not tokens:  # displays need a reference library; this one has no stored link
+        connection.execute(
+            "INSERT INTO libraries (id, name, provider) VALUES ('smiths', 's', 'ck')"
+        )
+        connection.commit()
+    display_repository = DisplayRepository(connection)
+    for display_id, token in displays.items():
+        display_repository.add(
+            display_id,
+            "smiths",
+            hashlib.sha256(token.encode()).hexdigest(),
+            cipher.encrypt_display_token(display_id, token),
+        )
+    display_repository.add("legacy", "smiths", "1" * 64)  # added before v10: no stored URL
     connection.close()
 
 
@@ -114,6 +144,26 @@ def _blobs(db: Path) -> dict[str, str]:
         connection.close()
 
 
+def _display_blobs(db: Path) -> dict[str, str | None]:
+    connection = open_existing(db)
+    try:
+        return {
+            str(row[0]): row[1]
+            for row in connection.execute("SELECT display_id, token_ciphertext FROM displays")
+        }
+    finally:
+        connection.close()
+
+
+def _set_display_blob(db: Path, display_id: str, blob: str) -> None:
+    connection = sqlite3.connect(db)
+    connection.execute(
+        "UPDATE displays SET token_ciphertext = ? WHERE display_id = ?", (blob, display_id)
+    )
+    connection.commit()
+    connection.close()
+
+
 def _assert_clean(text: str) -> None:
     for marker in SECRET_MARKERS:
         assert marker not in text
@@ -123,13 +173,47 @@ def test_rotation_reencrypts_every_library_under_the_new_key(cli: Cli, env: Env)
     result = cli("key", "rotate")
 
     assert result.code == 0, result.err
-    assert "rotated 3 links from key version 1 to 2" in result.out
+    assert "rotated 3 links and 2 display URLs from key version 1 to 2" in result.out
     ring = KeyRing({2: NEW_KEY})
     for slug, blob in _blobs(env.db).items():
         assert ring.decrypt(slug, blob) == TOKENS[slug]
         with pytest.raises(Exception, match="key version 2"):
             LinkCipher(OLD_KEY).decrypt(slug, blob)  # the old key is no longer needed
     _assert_clean(result.text)
+
+
+def test_rotation_reencrypts_every_display_url_under_the_new_key(cli: Cli, env: Env) -> None:
+    before = _display_blobs(env.db)
+
+    assert cli("key", "rotate").code == 0
+
+    after = _display_blobs(env.db)
+    ring = KeyRing({2: NEW_KEY})
+    for display_id, token in DISPLAY_TOKENS.items():
+        blob = after[display_id]
+        assert blob is not None and blob != before[display_id]
+        assert ring.decrypt_display_token(display_id, blob) == token
+        with pytest.raises(Exception, match="key version 2"):
+            LinkCipher(OLD_KEY).decrypt_display_token(display_id, blob)
+    assert after["legacy"] is None  # a display without a stored URL stays without one
+
+
+def test_rotation_with_display_urls_and_no_links(
+    cli: Cli, env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "only-displays" / "frameflow.db"
+    _seed(db, tokens={})
+    monkeypatch.setenv("FRAMEFLOW_DATABASE_PATH", str(db))
+
+    result = cli("key", "rotate")
+
+    assert result.code == 0, result.err
+    assert "rotated 0 links and 2 display URLs from key version 1 to 2" in result.out
+    ring = KeyRing({2: NEW_KEY})
+    for display_id, token in DISPLAY_TOKENS.items():
+        blob = _display_blobs(db)[display_id]
+        assert blob is not None
+        assert ring.decrypt_display_token(display_id, blob) == token
 
 
 def test_rotation_keeps_each_provider_and_its_state(cli: Cli, env: Env) -> None:
@@ -196,20 +280,56 @@ def test_one_bad_link_leaves_every_row_unchanged(cli: Cli, env: Env) -> None:
     _assert_clean(result.text)
 
 
+def test_one_bad_display_url_leaves_every_row_unchanged(cli: Cli, env: Env) -> None:
+    # A display blob copied from another display ID does not decrypt (AAD display:<id>).
+    _set_display_blob(env.db, "joneses-hall", str(_display_blobs(env.db)["smiths-kitchen"]))
+    links = _blobs(env.db)
+    displays = _display_blobs(env.db)
+
+    result = cli("key", "rotate")
+
+    assert result.code == 1
+    assert "display 'joneses-hall'" in result.err
+    assert "nothing was written" in result.err
+    assert _blobs(env.db) == links
+    assert _display_blobs(env.db) == displays
+    assert not list(env.db.parent.glob("*.keyrot-*.bak"))
+    _assert_clean(result.text)
+
+
+def test_a_malformed_display_url_is_refused_before_anything_is_written(cli: Cli, env: Env) -> None:
+    _set_display_blob(env.db, "smiths-kitchen", "not base64!")
+    links = _blobs(env.db)
+    displays = _display_blobs(env.db)
+
+    result = cli("key", "rotate")
+
+    assert result.code == 1
+    assert "display 'smiths-kitchen'" in result.err
+    assert _blobs(env.db) == links
+    assert _display_blobs(env.db) == displays
+    assert not list(env.db.parent.glob("*.keyrot-*.bak"))
+    _assert_clean(result.text)
+
+
 def test_a_write_failure_rolls_back_every_row(
     cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = _blobs(env.db)
     real = LibraryRepository.replace_links
 
-    def racing(self: LibraryRepository, changes: dict[str, tuple[str, str]]) -> None:
+    def racing(
+        self: LibraryRepository,
+        changes: dict[str, tuple[str, str]],
+        display_changes: dict[str, tuple[str, str]] | None = None,
+    ) -> None:
         # Another writer changed the last row after it was read.
         last = list(changes)[-1]
         other = sqlite3.connect(env.db)
         other.execute("UPDATE libraries SET link_token_enc = 'x' WHERE id = ?", (last,))
         other.commit()
         other.close()
-        real(self, changes)
+        real(self, changes, display_changes)
 
     monkeypatch.setattr(LibraryRepository, "replace_links", racing)
 
@@ -220,6 +340,37 @@ def test_a_write_failure_rolls_back_every_row(
     after = _blobs(env.db)
     changed = [slug for slug in before if after[slug] != before[slug]]
     assert len(changed) == 1 and after[changed[0]] == "x"
+
+
+def test_a_display_write_race_rolls_back_links_and_displays(
+    cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Links and display URLs are one transaction: a display guard failure undoes the links."""
+
+    links = _blobs(env.db)
+    displays = _display_blobs(env.db)
+    real = LibraryRepository.replace_links
+
+    def racing(
+        self: LibraryRepository,
+        changes: dict[str, tuple[str, str]],
+        display_changes: dict[str, tuple[str, str]] | None = None,
+    ) -> None:
+        assert display_changes
+        _set_display_blob(env.db, list(display_changes)[-1], "x")
+        real(self, changes, display_changes)
+
+    monkeypatch.setattr(LibraryRepository, "replace_links", racing)
+
+    result = cli("key", "rotate")
+
+    assert result.code == 1
+    assert "changed during the update; nothing was written" in result.err
+    assert _blobs(env.db) == links
+    after = _display_blobs(env.db)
+    changed = [d for d in displays if after[d] != displays[d]]
+    assert len(changed) == 1 and after[changed[0]] == "x"
+    _assert_clean(result.text)
 
 
 def test_wrong_old_key_aborts(cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,16 +400,37 @@ def test_mixed_versions_are_refused(cli: Cli, env: Env) -> None:
     assert _blobs(env.db) == before
 
 
+def test_mixed_versions_across_links_and_display_urls_are_refused(cli: Cli, env: Env) -> None:
+    blob = LinkCipher(OLD_KEY, 2).encrypt_display_token(
+        "smiths-kitchen", DISPLAY_TOKENS["smiths-kitchen"]
+    )
+    _set_display_blob(env.db, "smiths-kitchen", blob)
+    links = _blobs(env.db)
+    displays = _display_blobs(env.db)
+
+    result = cli("key", "rotate")
+
+    assert result.code == 1
+    assert result.err == (
+        "error: stored links and display URLs use mixed key versions (1, 2); refusing to rotate\n"
+    )
+    assert _blobs(env.db) == links
+    assert _display_blobs(env.db) == displays
+
+
 def test_dry_run_writes_nothing(cli: Cli, env: Env) -> None:
     before = _blobs(env.db)
+    displays = _display_blobs(env.db)
 
     result = cli("key", "rotate", "--dry-run")
 
     assert result.code == 0
     assert (
-        "dry run: 3 links would be rotated from key version 1 to 2; nothing written" in result.out
+        "dry run: 3 links and 2 display URLs would be rotated from key version 1 to 2; "
+        "nothing written" in result.out
     )
     assert _blobs(env.db) == before
+    assert _display_blobs(env.db) == displays
     assert not list(env.db.parent.glob("*.keyrot-*.bak"))
     _assert_clean(result.text)
 
@@ -362,7 +534,7 @@ def test_nothing_to_rotate(
     result = cli("key", "rotate")
 
     assert result.code == 0
-    assert "nothing to rotate" in result.out
+    assert result.out == "no stored links or display URLs; nothing to rotate\n"
 
 
 def test_no_secret_reaches_logs(cli: Cli, env: Env, caplog: pytest.LogCaptureFixture) -> None:

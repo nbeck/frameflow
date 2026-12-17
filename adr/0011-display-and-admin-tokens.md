@@ -252,6 +252,8 @@ FrameFlow validates the Access JWT itself. The admin bearer token is unchanged f
   ([forum](https://community.cloudflare.com/t/cloudflare-access-exclude-path-from-authentication/204893)).
   This is anecdotal. If it happens, the display shows a broken image rather than exposing
   anything, which is fail-safe.
+- **Update 2026-12-16:** superseded by [ADR-0015](0015-operator-admin-page.md). The Access
+  application is scoped to `/admin` only, so there is no `/displays/` Bypass application.
 
 ### Token rotation
 
