@@ -1,0 +1,297 @@
+/* FrameFlow admin page (ADR-0015). Chalk design system, dark. No inline styles anywhere. */
+
+@font-face {
+  font-family: "Figtree";
+  src: url("fonts/figtree-semibold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Charis SIL";
+  src: url("fonts/charis-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Nunito";
+  src: url("fonts/nunito-wght.ttf") format("truetype");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #0B0E14;
+  --surface: #121620;
+  --line: #222836;
+  --text: #F4F5F7;
+  --muted: #A0A7B4;
+  --accent: #F0894A;
+  --accent-text: #F59A5B;
+  --mark: #5BD39A;
+  --caution: #F5C542;
+  --chip: #1A1F2B;
+  --on-accent: #1A0E06;
+
+  --font-title: "Avenir Next", "Figtree", system-ui, sans-serif;
+  --font-text: Charter, "Charis SIL", Georgia, serif;
+  --font-control: "SF Pro Rounded", ui-rounded, "Nunito", system-ui, sans-serif;
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: var(--font-text);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+a {
+  color: var(--accent-text);
+}
+
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+h1,
+h2 {
+  font-family: var(--font-title);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+h1 {
+  font-size: 28px;
+  margin: 0 0 8px;
+}
+
+h2 {
+  font-size: 18px;
+  margin: 0;
+  padding: 16px 20px 12px;
+}
+
+code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+
+/* Layout: fixed sidebar, content up to 1200 px. */
+
+.shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  flex: 0 0 220px;
+  width: 220px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 16px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  font-family: var(--font-control);
+}
+
+.brand {
+  margin: 0 0 24px 12px;
+  font-family: var(--font-title);
+  font-weight: 600;
+  font-size: 20px;
+}
+
+.nav {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav a {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--text);
+  background: var(--chip);
+}
+
+.nav a.current {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.who {
+  margin-top: auto;
+  padding: 0 12px;
+  font-size: 14px;
+}
+
+.email {
+  margin: 0 0 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 1200px;
+  padding: 32px 40px;
+}
+
+.lede {
+  margin: 0 0 24px;
+  color: var(--muted);
+  max-width: 70ch;
+}
+
+.footer {
+  margin-top: 32px;
+  color: var(--muted);
+  font-family: var(--font-control);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Table card: one surface per table, hairline rows. */
+
+.card {
+  margin: 0 0 24px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-control);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 10px 20px;
+  text-align: left;
+  vertical-align: top;
+  border-top: 1px solid var(--line);
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.label {
+  display: block;
+}
+
+.env {
+  color: var(--muted);
+}
+
+.value {
+  overflow-wrap: anywhere;
+}
+
+/* Chips and capsules. */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--chip);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chip.ok {
+  color: var(--mark);
+}
+
+.chip.degraded,
+.chip.throttled {
+  color: var(--caution);
+}
+
+.chip.revoked {
+  color: var(--accent-text);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-control);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/* Narrow windows: sidebar stacks on top, tables scroll sideways. */
+
+@media (max-width: 860px) {
+  .shell {
+    flex-direction: column;
+  }
+
+  .sidebar {
+    position: static;
+    width: auto;
+    height: auto;
+    flex-basis: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .who {
+    margin-top: 16px;
+  }
+
+  .content {
+    padding: 24px 16px;
+  }
+}

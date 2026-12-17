@@ -113,3 +113,7 @@ libraries under licenses other than FrameFlow's Apache-2.0:
 GPL obligations attach when the image is distributed. Running a self-built image on your own
 hardware does not distribute it. Publishing a FrameFlow
 Docker image to a registry, or otherwise redistributing it, requires a license review first.
+
+The admin page ships three fonts under the SIL Open Font License 1.1: Figtree, Charis SIL
+and Nunito. Their license texts and sources are in
+`src/frameflow/api/admin/static/fonts/` and are included in the wheel and the image.

@@ -14,8 +14,10 @@ from fastapi import Path as FastAPIPath
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from frameflow.config import (
+    AdminPageSettings,
     ConfigurationError,
     Settings,
+    admin_page_settings,
     admin_token,
     link_key,
     load_settings,
@@ -26,6 +28,13 @@ from frameflow.history import RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
 from frameflow.rotation import RotationEngine
 from frameflow.scanning import ScanScheduler, SyncState
+from frameflow.security.access_jwt import (
+    ACCESS_JWT_HEADER,
+    AccessDeniedError,
+    AccessKeySet,
+    AdminIdentity,
+    verify_access_jwt,
+)
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.services import PhotoService
 from frameflow.services.display_repeat import DisplayRepeatWindow
@@ -344,3 +353,48 @@ def check_display_sources(settings: Settings, connection: sqlite3.Connection) ->
             "remove one"
         )
     return len(env_ids), len(table_ids)
+
+
+# --- Admin page (ADR-0015) -------------------------------------------------------------
+
+_admin_logger = get_logger("frameflow.api.admin")
+
+
+@lru_cache
+def get_admin_page_settings() -> AdminPageSettings | None:
+    """Return the parsed Access settings, or None when /admin is off (missing or malformed)."""
+
+    return admin_page_settings(get_settings()).settings
+
+
+@lru_cache
+def get_access_key_set() -> AccessKeySet | None:
+    """Return the shared Access key cache, or None when /admin is off."""
+
+    settings = get_admin_page_settings()
+    return AccessKeySet(settings.certs_url) if settings is not None else None
+
+
+def require_admin_identity(
+    request: Request,
+    settings: Annotated[AdminPageSettings | None, Depends(get_admin_page_settings)],
+    keys: Annotated[AccessKeySet | None, Depends(get_access_key_set)],
+) -> AdminIdentity:
+    """Require a valid Cloudflare Access JWT on /admin (ADR-0015).
+
+    Off (a setting missing or malformed): 404, the app's normal not-found. On: every failure
+    raises AccessDeniedError, which the admin handler turns into one identical 403. The admin
+    bearer token and display tokens are never read, and FRAMEFLOW_AUTH_DISABLED has no
+    effect here. A plain def: FastAPI runs it in the threadpool, so a key fetch never
+    blocks the event loop.
+    """
+
+    if settings is None or keys is None:
+        raise HTTPException(status_code=404)
+    try:
+        return verify_access_jwt(request.headers.get(ACCESS_JWT_HEADER), settings, keys)
+    except AccessDeniedError as denied:
+        _admin_logger.info(
+            "admin_access_denied: reason=%s path=%s", denied.reason, request.url.path
+        )
+        raise

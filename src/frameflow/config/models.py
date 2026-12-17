@@ -76,3 +76,9 @@ class Settings(BaseSettings):
 
     # ADR-0014, RM6b. Megabytes per reference library; must be greater than 0.
     reference_cache_max_mb: int = Field(default=DEFAULT_REFERENCE_CACHE_MAX_MB, gt=0)
+
+    # ADR-0015. Parsed only by loader.admin_page_settings, never by pydantic. A missing or
+    # malformed value turns /admin off (404); it never stops startup.
+    access_team_domain: SecretStr | None = Field(default=None)
+    access_aud: SecretStr | None = Field(default=None)
+    admin_emails: SecretStr | None = Field(default=None)

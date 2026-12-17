@@ -1,7 +1,9 @@
 """Configuration loading utilities."""
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -142,6 +144,103 @@ def validate_reference_budget_settings(settings: Settings) -> None:
     ):
         if value < MIN_APPLE_BUDGET:
             raise ConfigurationError(f"{name} must be at least {MIN_APPLE_BUDGET}")
+
+
+# --- Admin page (ADR-0015) ----------------------------------------------------------------
+
+ACCESS_TEAM_DOMAIN = "FRAMEFLOW_ACCESS_TEAM_DOMAIN"
+ACCESS_AUD = "FRAMEFLOW_ACCESS_AUD"
+ADMIN_EMAILS = "FRAMEFLOW_ADMIN_EMAILS"
+_AUD_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+_EMAIL_PATTERN = re.compile(r"^[^@\s,]+@[^@\s,]+$")
+
+
+@dataclass(frozen=True)
+class AdminPageSettings:
+    """Parsed Access settings. Values stay out of repr, so a log line cannot print them."""
+
+    issuer: str = field(repr=False)
+    certs_url: str = field(repr=False)
+    audience: str = field(repr=False)
+    emails: frozenset[str] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class AdminPageDecision:
+    """Whether /admin is on. When it is off, reason names settings only, never a value."""
+
+    settings: AdminPageSettings | None
+    reason: str
+    malformed: bool = False
+
+
+def _raw(value: SecretStr | None) -> str:
+    return value.get_secret_value().strip() if value is not None else ""
+
+
+def normalize_email(email: str) -> str:
+    """The admin email rule: the whole address compared case-insensitively, nothing else."""
+
+    return email.strip().casefold()
+
+
+def _team_issuer(domain: str) -> str | None:
+    """Return https://host for a bare HTTPS origin (one trailing / allowed), else None."""
+
+    try:
+        parts = urlsplit(domain)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname or port is not None:
+        return None
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return None
+    if parts.path not in ("", "/"):
+        return None
+    return f"https://{parts.hostname}"
+
+
+def admin_page_settings(settings: Settings) -> AdminPageDecision:
+    """Decide whether /admin is on (ADR-0015, amended in AD1).
+
+    Missing or malformed settings turn the page off; they never stop startup, so a typo in
+    an admin setting cannot take the displays down.
+    """
+
+    domain, aud, emails = (
+        _raw(settings.access_team_domain),
+        _raw(settings.access_aud),
+        _raw(settings.admin_emails),
+    )
+    missing = [
+        name
+        for name, value in ((ACCESS_TEAM_DOMAIN, domain), (ACCESS_AUD, aud), (ADMIN_EMAILS, emails))
+        if not value
+    ]
+    if missing:
+        return AdminPageDecision(None, f"{', '.join(missing)} not set")
+
+    issuer = _team_issuer(domain)
+    if issuer is None:
+        return AdminPageDecision(
+            None, f"{ACCESS_TEAM_DOMAIN} must be https://<team>.cloudflareaccess.com", True
+        )
+    if not _AUD_PATTERN.match(aud):
+        return AdminPageDecision(None, f"{ACCESS_AUD} is not a valid AUD tag", True)
+    entries = [item.strip() for item in emails.split(",") if item.strip()]
+    if not entries or not all(_EMAIL_PATTERN.match(item) for item in entries):
+        return AdminPageDecision(
+            None, f"{ADMIN_EMAILS} must be comma-separated email addresses", True
+        )
+    parsed = AdminPageSettings(
+        issuer=issuer,
+        certs_url=f"{issuer}/cdn-cgi/access/certs",
+        audience=aud,
+        emails=frozenset(normalize_email(item) for item in entries),
+    )
+    count = len(parsed.emails)
+    return AdminPageDecision(parsed, f"{count} allowed email{'' if count == 1 else 's'}")
 
 
 def validate_settings(settings: Settings) -> None:

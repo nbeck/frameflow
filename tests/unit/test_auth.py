@@ -264,7 +264,11 @@ def test_every_route_requires_a_token_except_the_allowlist(client: TestClient) -
         seen.add(path)
         for method in sorted(methods - {"HEAD", "OPTIONS"}):
             response = client.request(method, _sample_path(path))
-            if path in OPEN_ROUTES:
+            if path == "/admin" or path.startswith("/admin/"):
+                # ADR-0015: the admin page has its own check (Access JWT), never a bearer
+                # token. Off here, so its normal 404; test_admin_access covers it on.
+                assert response.status_code == 404, f"{method} {path} must be 404 when off"
+            elif path in OPEN_ROUTES:
                 assert response.status_code != 401, f"{method} {path} should be open"
             else:
                 assert response.status_code == 401, (

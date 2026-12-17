@@ -6,8 +6,11 @@ repos:
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
+      # Vendored font licence texts stay byte for byte as upstream (see fonts/SOURCES.md).
       - id: end-of-file-fixer
+        exclude: ^src/frameflow/api/admin/static/fonts/
       - id: trailing-whitespace
+        exclude: ^src/frameflow/api/admin/static/fonts/
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
     hooks:

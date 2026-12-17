@@ -45,6 +45,10 @@ cp .env.example .env
 | `FRAMEFLOW_REFERENCE_SYNC_ENABLED` | `false` | Start the reference sync worker (needs `FRAMEFLOW_LINK_KEY` and a reference library). See [Reference sync worker](#reference-sync-worker). |
 | `FRAMEFLOW_REFERENCE_SYNC_INTERVAL_SECONDS` | `3600` | Seconds between polls of each reference library, jittered by ±20%. Minimum 900. |
 | `FRAMEFLOW_DISPLAY_REPEAT_SECONDS` | `10` | Seconds a display gets the same photo again when it asks twice (DAKboard asks twice per refresh). The repeat records no history and makes no provider request. Kept in memory only. `0` turns it off. |
+| `FRAMEFLOW_ACCESS_TEAM_DOMAIN` | unset | Cloudflare Access team domain for the admin page, `https://<team>.cloudflareaccess.com`. Must be HTTPS. |
+| `FRAMEFLOW_ACCESS_AUD` | unset | AUD tag of the Access application that protects `/admin`. |
+| `FRAMEFLOW_ADMIN_EMAILS` | unset | Comma-separated emails allowed on `/admin`. The admin page is on only when all three admin settings are set and valid; otherwise `/admin` returns `404` and startup logs one INFO (missing) or WARNING (malformed) line naming the setting, never its value (ADR-0015). |
+| `TZ` | `UTC` | IANA time zone (e.g. `America/Chicago`) used for times on the admin page. Times always show the zone abbreviation. An invalid name falls back to UTC with a warning. |
 | `FRAMEFLOW_REFERENCE_CACHE_MAX_MB` | `1024` | Megabytes of cached display JPEGs kept per reference library. After each new file is stored, the least recently served files are deleted until the library is under the cap; they are fetched again when needed. Local libraries are never trimmed. Must be greater than 0. |
 
 ### Sample `.env` for local production

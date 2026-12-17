@@ -1,12 +1,14 @@
 """Package marker. SPDX-License-Identifier: Apache-2.0"""
 
 import sqlite3
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 
+from frameflow.api.admin.routes import install_admin
 from frameflow.api.dependencies import (
     check_display_sources,
     get_database_connection,
@@ -17,7 +19,13 @@ from frameflow.api.dependencies import (
 )
 from frameflow.api.health import router as health_router
 from frameflow.api.routes import display_router, photos_router, system_router
-from frameflow.config import Settings, link_key, load_settings, validate_settings
+from frameflow.config import (
+    Settings,
+    admin_page_settings,
+    link_key,
+    load_settings,
+    validate_settings,
+)
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
@@ -83,6 +91,22 @@ def _prepare_reference_caches(settings: Settings, connection: sqlite3.Connection
     )
 
 
+def log_admin_page(settings: Settings) -> None:
+    """ADR-0015, amended in AD1: one line saying whether /admin is on.
+
+    A missing or malformed admin setting turns /admin off (WARNING if malformed, INFO if
+    missing); it never stops startup. The line names the setting, never its value.
+    """
+
+    admin = admin_page_settings(settings)
+    if admin.settings is not None:
+        _logger.info("admin page: on (%s)", admin.reason)
+    elif admin.malformed:
+        _logger.warning("admin page: off (%s)", admin.reason)
+    else:
+        _logger.info("admin page: off (%s)", admin.reason)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging()
@@ -116,6 +140,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "No display tokens configured: every display request will get 401 "
                 "(set FRAMEFLOW_DISPLAY_TOKENS or run frameflow admin display add)"
             )
+    log_admin_page(settings)
+    app.state.started_monotonic = time.monotonic()
     # RM7a: a pause Apple asked for survives a restart. Before the worker or any display
     # request can call Apple.
     get_apple_pause().attach_store(ApplePauseStore(Path(settings.database_path)))
@@ -158,6 +184,7 @@ def create_app() -> FastAPI:
     app.include_router(display_router)
     app.include_router(photos_router)
     app.include_router(system_router)
+    install_admin(app)
 
     return app
 

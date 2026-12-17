@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{% block title %}{% endblock %} · FrameFlow admin</title>
+<link rel="stylesheet" href="/admin/static/admin.css?v={{ static_version }}">
+</head>
+<body>
+<div class="shell">
+  <nav class="sidebar" aria-label="Admin">
+    <p class="brand">FrameFlow</p>
+    <ul class="nav">
+      {% for id, label, href in nav %}
+      <li><a href="{{ href }}"{% if id == section %} class="current" aria-current="page"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+    </ul>
+    <div class="who">
+      <p class="email">{{ identity_email }}</p>
+      <a class="signout" href="/cdn-cgi/access/logout">Sign out</a>
+    </div>
+  </nav>
+  <main class="content">
+    <h1>{{ self.title() }}</h1>
+    {% block content %}{% endblock %}
+    <footer class="footer">
+      FrameFlow {{ footer.version }} · schema {{ footer.schema_version }}
+      {%- if footer.uptime %} · up {{ footer.uptime }}{% endif %} · {{ footer.now }}
+    </footer>
+  </main>
+</div>
+</body>
+</html>
