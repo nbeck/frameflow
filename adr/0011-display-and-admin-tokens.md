@@ -1,7 +1,7 @@
 # ADR-0011: Display and Admin Tokens
 
 - Status: Accepted (issue #105). Token storage for reference-library displays amended
-  by ADR-0014.
+  by ADR-0014 and ADR-0015. Admin page sign-in amended by ADR-0015.
 - Date: 2026-11-29
 - Amends: ADR-0010 (the "Security posture" section and the thumbnail `Cache-Control` value)
 
@@ -123,6 +123,9 @@ Amended by ADR-0014: displays for reference libraries are stored in a `displays`
 holds only each token's SHA-256 and the display's library. The operator CLI adds them at
 runtime. `FRAMEFLOW_DISPLAY_TOKENS` still configures displays for the `default` library.
 
+Amended by ADR-0015: table displays also store the token encrypted, for the admin page.
+`require_display_token` still checks only the SHA-256.
+
 ### Comparison
 
 - `hmac.compare_digest` on the SHA-256 digests of the presented and expected tokens. Digests
@@ -228,6 +231,9 @@ passes tokens (see the implementation plan).
 
 Cloudflare Access is documented as defence in depth, not as a substitute for FrameFlow's
 tokens.
+
+Amended by ADR-0015: the operator admin page at `/admin` requires Cloudflare Access, and
+FrameFlow validates the Access JWT itself. The admin bearer token is unchanged for the API.
 
 - **Admin paths:** an Access application on the FrameFlow hostname with an identity-provider
   policy (for example, Nate's email) puts a login in front of `/sync`, `/status`, and the
