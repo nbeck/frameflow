@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import Any
 
 from frameflow.domain import Library, is_valid_library_id
-from frameflow.security import LinkFormatError, ShareLink, parse_share_link
+from frameflow.security import ShareLink
+from frameflow.services.libraries import (
+    DEFAULT_EXISTS,
+    LIBRARY_ID_RULE,
+    LibraryError,
+    check_can_add,
+    check_name,
+    new_reference_library,
+    parse_link,
+)
 from frameflow.storage import (
     DEFAULT_LIBRARY_ID,
     LibraryExistsError,
@@ -22,8 +31,6 @@ from frameflow.storage import (
 )
 
 from .main import EXIT_OK, EXIT_USAGE, CliError, Context
-
-MAX_NAME_LENGTH = 100
 
 
 def register(groups: Any) -> None:
@@ -61,7 +68,7 @@ def register(groups: Any) -> None:
 def add(args: argparse.Namespace, context: Context) -> int:
     slug = _slug(args.slug)
     if slug == DEFAULT_LIBRARY_ID:
-        raise CliError("the default library already exists and is local", EXIT_USAGE)
+        raise CliError(DEFAULT_EXISTS, EXIT_USAGE)
     name = _name(args.name)
     limit = context.settings.max_reference_libraries
     cipher = context.cipher()
@@ -69,16 +76,13 @@ def add(args: argparse.Namespace, context: Context) -> int:
 
     # Cheap checks first, so nobody pastes a link only to be refused. add_reference repeats
     # both inside its transaction.
-    if repository.get(slug) is not None:
-        raise CliError(f"library '{slug}' already exists")
-    count = repository.count_reference()
-    if count >= limit:
-        raise CliError(str(LibraryLimitError(count, limit)))
+    try:
+        check_can_add(repository, slug, limit)
+    except LibraryError as exc:
+        raise CliError(str(exc)) from None
 
     link = _parse(context)
-    library = Library(
-        id=slug, name=name, provider=link.provider, link_token_enc=cipher.encrypt(slug, link.token)
-    )
+    library = new_reference_library(cipher, slug, name, link)
     try:
         repository.add_reference(library, limit)
     except LibraryExistsError:
@@ -245,15 +249,15 @@ def remove_cache(generated: Path, slug: str) -> tuple[bool, list[Path]]:
 
 def _slug(value: str) -> str:
     if not is_valid_library_id(value):
-        raise CliError("library id must be 1-32 characters from a-z, 0-9 and '-'", EXIT_USAGE)
+        raise CliError(LIBRARY_ID_RULE, EXIT_USAGE)
     return value
 
 
 def _name(value: str) -> str:
-    name = value.strip()
-    if not name or len(name) > MAX_NAME_LENGTH or not name.isprintable():
-        raise CliError(f"--name must be 1-{MAX_NAME_LENGTH} printable characters", EXIT_USAGE)
-    return name
+    try:
+        return check_name(value)
+    except LibraryError as exc:
+        raise CliError(f"--name {exc}", EXIT_USAGE) from None
 
 
 def _existing(repository: LibraryRepository, slug: str) -> Library:
@@ -265,8 +269,8 @@ def _existing(repository: LibraryRepository, slug: str) -> Library:
 
 def _parse(context: Context) -> ShareLink:
     try:
-        link = parse_share_link(context.read_link())
-    except LinkFormatError as exc:
+        link = parse_link(context.read_link())
+    except LibraryError as exc:
         raise CliError(str(exc), EXIT_USAGE) from None
     context.secrets.append(link.token)
     return link

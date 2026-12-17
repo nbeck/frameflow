@@ -437,6 +437,11 @@ td .env {
   display: none;
 }
 
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .notice {
   margin: 0 0 16px;
   padding: 12px 16px;

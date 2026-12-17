@@ -166,6 +166,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         sync_loop.start()
     # Its own thread and its own connection; never the shared one above (ADR-0014, RM5c).
     reference_worker = start_reference_worker(settings, references)
+    # The Add album page says "restart to sync" only when this is False (AD3a, Q3).
+    app.state.reference_worker_running = reference_worker is not None
     try:
         yield
     finally:

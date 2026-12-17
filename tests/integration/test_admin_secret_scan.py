@@ -36,6 +36,7 @@ PAGES = [
     "/admin/displays/kitchen",
     "/admin/displays/hallway",
     "/admin/settings",
+    "/admin/albums/new",
 ]
 ROUTES = [*PAGES, "/admin/static/admin.css", "/admin/no-such-page"]
 
@@ -200,3 +201,96 @@ def test_display_actions_show_tokens_only_on_the_url_page(
         line for line in lines if line.startswith("admin_action:")
     ]
     assert "second@example.com" not in logged
+
+
+# --- Add album (AD3a) ----------------------------------------------------------------------
+
+ALBUM_TOKEN = "LINKTOKENSYNTH0123456789abcd"  # noqa: S105 - synthetic
+ALBUM_LINK = f"https://photos.icloud.com/shared/album/{ALBUM_TOKEN}"
+LEGACY_TOKEN = "B0" + "SYNTHETICTOKEN" * 4 + "SYNTH" + "_" + "SYNTHETICTOKEN"
+LEGACY_LINK = f"https://www.icloud.com/sharedalbum/#{LEGACY_TOKEN}"
+
+
+def test_add_album_never_shows_or_logs_the_link(
+    admin_page: Any,
+    admin_data: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The link, its token and the link key never appear in a body, header, log record
+    (message, args or exception text) or console output; the new display token appears only
+    on the URL page that shows it."""
+
+    secrets = {**SECRETS, "FRAMEFLOW_LINK_KEY": VALID_LINK_KEY}
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    get_auth_config.cache_clear()
+    caplog.set_level(logging.DEBUG)
+    client = TestClient(app, base_url="https://frame.example.test", follow_redirects=False)
+    headers = {"Cf-Access-Jwt-Assertion": admin_page.token()}
+    csrf = csrf_token("subject-1234")
+
+    def add(token: str | None = csrf, **fields: str) -> Any:
+        data = {"library_id": "jones", "name": "Jones", "link": ALBUM_LINK, "display_id": "porch"}
+        data.update(fields)
+        if token is not None:
+            data["csrf"] = token
+        return client.post("/admin/albums/new", data=data, headers=headers)
+
+    def boom(*_args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"leak {kwargs['link_text']}")
+
+    refused = [
+        add(token=None),
+        add(token="0" * 64),
+        add(library_id="family"),
+        add(display_id="hallway"),
+        add(link=f"{ALBUM_LINK}?x=1"),
+        add(link=f"{ALBUM_LINK} {ALBUM_LINK}"),
+        add(link="https://www.icloud.com/sharedalbum/#"),
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr("frameflow.api.admin.routes.add_album", boom)
+        refused.append(add())
+    admin_data.connection.execute(
+        "CREATE TRIGGER fail_display BEFORE INSERT ON displays "
+        "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+    )
+    refused.append(add())
+    admin_data.connection.execute("DROP TRIGGER fail_display")
+    added = [add(), add(library_id="smiths", link=LEGACY_LINK, display_id="yard")]
+    refused.append(add(library_id="browns", link=ALBUM_LINK, display_id="porch"))
+
+    assert [r.status_code for r in refused] == [403, 403, 400, 400, 400, 400, 400, 500, 503, 400]
+    assert [r.status_code for r in added] == [200, 200]
+    tokens = [m.group(1) for r in added for m in [TOKEN_IN_URL.search(r.text)] if m]
+    assert len(tokens) == 2
+
+    form = client.get("/admin/albums/new", headers=headers)
+    link_inputs = [
+        tag
+        for r in [form, *refused, *added]
+        for tag in re.findall(r"<input[^>]*name=\"link\"[^>]*>", r.text)
+    ]
+    assert len(link_inputs) == 9  # the form, and the 8 refusals past the CSRF check
+    for tag in link_inputs:
+        assert 'type="password"' in tag and "value=" not in tag
+
+    out, err = capsys.readouterr()
+    records = [record for record in caplog.records if record.name != "httpx2"]
+    logged = "\n".join(
+        f"{r.getMessage()} {r.args!r} {r.exc_text or ''} {r.exc_info!r}" for r in records
+    )
+    headers_text = "\n".join(f"{k}: {v}" for r in [*refused, *added] for k, v in r.headers.items())
+    refused_bodies = "\n".join(r.text for r in refused)
+    added_bodies = "\n".join(r.text for r in added)
+    link_secrets = [ALBUM_LINK, ALBUM_TOKEN, LEGACY_LINK, LEGACY_TOKEN, VALID_LINK_KEY]
+    for secret in link_secrets:
+        for text in (logged, headers_text, refused_bodies, added_bodies, out, err):
+            assert secret not in text, secret[:12]
+    for secret in tokens:
+        for text in (logged, headers_text, refused_bodies, out, err):
+            assert secret not in text, secret[:12]
+    assert "admin_action_failed: action=add_album error=RuntimeError" in logged

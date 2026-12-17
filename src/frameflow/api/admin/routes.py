@@ -9,6 +9,7 @@ operator's email, IDs and outcome, never a token, digest, ciphertext or JWT.
 import re
 import sqlite3
 import time
+import traceback
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -51,6 +52,7 @@ from frameflow.api.dependencies import (
 from frameflow.config import Settings, admin_token, link_key, public_base_url
 from frameflow.config.loader import DISPLAY_ID_PATTERN
 from frameflow.derivatives import DisplayFailures, DisplayImageCache
+from frameflow.domain import Library, is_valid_library_id
 from frameflow.history import RotationHistoryRepository
 from frameflow.infrastructure.logging import get_logger
 from frameflow.security.access_jwt import AccessDeniedError, AdminIdentity
@@ -60,11 +62,19 @@ from frameflow.services.displays import (
     DisplayError,
     NoSuchDisplayError,
     StoredUrlUnreadableError,
+    TokenGenerationError,
     add_display,
     display_url,
     make_new_url,
     remove_display,
     stored_token,
+)
+from frameflow.services.libraries import (
+    DISPLAY_ID_RULE,
+    NAME_RULE,
+    LibraryError,
+    add_album,
+    check_album_form,
 )
 from frameflow.services.photo_service import write_lock
 from frameflow.services.reference_fetch import ApplePause, get_apple_pause
@@ -209,8 +219,22 @@ def admin_overview(
 
 
 @router.get("/libraries")
-def admin_libraries(request: Request, identity: Identity, data: Data) -> Response:
-    return _render(request, identity, "libraries.html", "libraries", libraries=data.libraries)
+def admin_libraries(
+    request: Request,
+    identity: Identity,
+    data: Data,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    used, limit = _cap(settings, data.library_rows)
+    return _render(
+        request,
+        identity,
+        "libraries.html",
+        "libraries",
+        libraries=data.libraries,
+        used=used,
+        limit=limit,
+    )
 
 
 @router.get("/libraries/{library_id}")
@@ -290,11 +314,12 @@ async def require_csrf(request: Request, identity: Identity) -> dict[str, str]:
     token = form.get("csrf")
     if not isinstance(token, str) or not verify_csrf(identity.sub, token):
         display_id = request.path_params.get("display_id")
-        back = (
-            f"/admin/displays/{display_id}"
-            if isinstance(display_id, str) and _valid_display_id(display_id)
-            else "/admin/displays"
-        )
+        if request.url.path.startswith("/admin/albums/"):
+            back = "/admin/libraries"
+        elif isinstance(display_id, str) and _valid_display_id(display_id):
+            back = f"/admin/displays/{display_id}"
+        else:
+            back = "/admin/displays"
         raise FormExpiredError(identity, back)
     return {name: value for name, value in form.items() if isinstance(value, str)}
 
@@ -376,6 +401,7 @@ def _url_page(
     display_id: str,
     token: str,
     notice: str | None,
+    sync_note: str | None = None,
 ) -> Response:
     base, configured = _base_url(request, settings)
     return _render(
@@ -387,6 +413,7 @@ def _url_page(
         url=display_url(base, display_id, token),
         base_configured=configured,
         notice=notice,
+        sync_note=sync_note,
     )
 
 
@@ -648,6 +675,159 @@ def admin_display(request: Request, identity: Identity, data: Data, display_id: 
     )
 
 
+# --- Add album (AD3a, ADR-0015) ----------------------------------------------------------
+#
+# The link is read only from the POST body, is never put back into a form, and never reaches
+# a log line, a response or an exception message: errors are fixed texts or name IDs only.
+
+UNEXPECTED = "Something went wrong. Nothing was changed; see the log and try again."
+RESTART_TO_SYNC = "Restart FrameFlow to start syncing."
+SYNC_DISABLED = "Set FRAMEFLOW_REFERENCE_SYNC_ENABLED=true and restart FrameFlow to start syncing."
+# The page's words for the shared field rules (the CLI words them for its arguments).
+FIELD_RULES = {
+    NAME_RULE: f"Name {NAME_RULE}.",
+    DISPLAY_ID_RULE: ID_RULE,
+}
+
+
+def _sentence(message: str) -> str:
+    """A service message as page text: capital first letter and a closing period."""
+
+    text = f"{message[:1].upper()}{message[1:]}"
+    return text if text.endswith(".") else f"{text}."
+
+
+def _log_unexpected(action: str, exc: BaseException) -> None:
+    """Log an unexpected failure on a link route: the exception type and the file and line of
+    each frame. Never the message, the source line or the locals, which could hold the link."""
+
+    frames = ", ".join(
+        f"{Path(frame.filename).name}:{frame.lineno}"
+        for frame in traceback.extract_tb(exc.__traceback__)
+    )
+    _audit_logger.error(
+        "admin_action_failed: action=%s error=%s frames=%s", action, type(exc).__name__, frames
+    )
+
+
+def _cap(settings: Settings, library_rows: list[Library]) -> tuple[int, int]:
+    """(reference libraries stored, FRAMEFLOW_MAX_REFERENCE_LIBRARIES)."""
+
+    used = sum(1 for row in library_rows if row.provider != "local")
+    return used, settings.max_reference_libraries
+
+
+def _album_form(
+    request: Request,
+    identity: AdminIdentity,
+    settings: Settings,
+    libraries: LibraryRepository,
+    status_code: int = 200,
+    error: str | None = None,
+    entered: tuple[str, str, str] = ("", "", ""),
+) -> Response:
+    used, limit = _cap(settings, libraries.list())
+    library_id, name, display_id = entered
+    return _render(
+        request,
+        identity,
+        "album_new.html",
+        "libraries",
+        status_code=status_code,
+        error=error,
+        used=used,
+        limit=limit,
+        entered_library=library_id,
+        entered_name=name,
+        entered_display=display_id,
+    )
+
+
+def _sync_note(request: Request, settings: Settings) -> str | None:
+    """None when the reference sync worker runs; otherwise what starts syncing (Q3)."""
+
+    if getattr(request.app.state, "reference_worker_running", False):
+        return None
+    return RESTART_TO_SYNC if settings.reference_sync_enabled else SYNC_DISABLED
+
+
+@router.get("/albums/new")
+def admin_album_new(
+    request: Request,
+    identity: Identity,
+    settings: Config,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+) -> Response:
+    return _album_form(request, identity, settings, libraries)
+
+
+@router.post("/albums/new")
+def admin_album_add(
+    request: Request,
+    identity: Identity,
+    form: Form,
+    connection: Connection,
+    settings: Config,
+    auth: Auth,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+) -> Response:
+    library_id = form.get("library_id", "").strip()
+    name = form.get("name", "")
+    display_id = form.get("display_id", "").strip()
+    # Read once; never passed to a template, a log call or an exception.
+    link_text = form.pop("link", "")
+    shown_library = library_id if is_valid_library_id(library_id) else "-"
+    shown_display = display_id if _valid_display_id(display_id) else "-"
+    # Entered values go back into the fields (escaped), cut to their field length. Never the link.
+    entered = (library_id[:32], name[:100], display_id[:64])
+
+    def refuse(status_code: int, error: str, outcome: str = "refused") -> Response:
+        _audit(identity, "add_album", shown_library, shown_display, outcome)
+        return _album_form(request, identity, settings, libraries, status_code, error, entered)
+
+    try:
+        try:
+            check_album_form(library_id, name, display_id)
+        except LibraryError as exc:
+            return refuse(400, FIELD_RULES.get(str(exc)) or _sentence(str(exc)))
+        cipher = _write_cipher(settings, connection)
+        if cipher is None:
+            return refuse(503, NO_KEY)
+        try:
+            with write_lock:
+                added = add_album(
+                    connection,
+                    cipher,
+                    library_id=library_id,
+                    name=name,
+                    link_text=link_text,
+                    display_id=display_id,
+                    limit=settings.max_reference_libraries,
+                    env_tokens=dict(auth.display_tokens),
+                    admin_token=admin_token(settings),
+                )
+        except TokenGenerationError as exc:
+            return refuse(503, _sentence(str(exc)), "error")
+        except (LibraryError, DisplayError) as exc:
+            return refuse(400, _sentence(str(exc)))
+        except sqlite3.Error:
+            return refuse(503, DB_BUSY, "error")
+    except Exception as exc:  # last-resort guard: no traceback that could hold the link
+        _log_unexpected("add_album", exc)
+        return refuse(500, UNEXPECTED, "error")
+    _audit(identity, "add_album", library_id, display_id, "ok")
+    return _url_page(
+        request,
+        identity,
+        settings,
+        display_id,
+        added.token,
+        f"Library {library_id} added. Paste this URL into DAKboard. "
+        "Photos appear after the first sync.",
+        _sync_note(request, settings),
+    )
+
+
 @router.get("/settings")
 def admin_settings(
     request: Request,
@@ -679,8 +859,9 @@ def form_expired_response(request: Request, exc: Exception) -> Response:
     if not isinstance(exc, FormExpiredError):  # registered for this type only
         raise exc
     _audit_logger.info("admin_csrf_failed: path=%s", request.url.path)
+    section = "libraries" if exc.back.startswith("/admin/libraries") else "displays"
     return _render(
-        request, exc.identity, "form_expired.html", "displays", status_code=403, back=exc.back
+        request, exc.identity, "form_expired.html", section, status_code=403, back=exc.back
     )
 
 

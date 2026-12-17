@@ -13,6 +13,7 @@ import hashlib
 import secrets
 import sqlite3
 from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 
 from frameflow.security import LinkCipher
 from frameflow.security.link_crypto import LinkCryptoError
@@ -40,6 +41,10 @@ class StoredUrlUnreadableError(DisplayError):
     """The stored URL blob could not be decrypted with FRAMEFLOW_LINK_KEY."""
 
 
+class TokenGenerationError(DisplayError):
+    """No token unequal to every configured one could be made (practically never)."""
+
+
 def new_token(taken: Collection[str]) -> str:
     """Return a fresh display token, never equal to a configured one (env displays, admin).
 
@@ -50,7 +55,7 @@ def new_token(taken: Collection[str]) -> str:
         token = secrets.token_urlsafe(TOKEN_BYTES)
         if token not in taken:
             return token
-    raise DisplayError("could not generate a unique token; try again")
+    raise TokenGenerationError("could not generate a unique token; try again")
 
 
 def token_digest(token: str) -> str:
@@ -79,11 +84,58 @@ def add_display(
 
     if LibraryRepository(connection).get(library_id) is None:
         raise DisplayError(f"no library '{library_id}'")
+    check_display_id_free(connection, display_id, env_tokens)
+    secret = new_display_secret(
+        cipher, display_id, env_tokens=env_tokens, admin_token=admin_token, remember=remember
+    )
+    try:
+        DisplayRepository(connection).add(display_id, library_id, secret.digest, secret.ciphertext)
+    except DisplayExistsError:
+        raise DisplayError(table_id_used(display_id)) from None
+    except NoSuchLibraryError:
+        raise DisplayError(f"no library '{library_id}'") from None
+    return secret.token
+
+
+def table_id_used(display_id: str) -> str:
+    """The refusal text for a display ID already in the displays table."""
+
+    return f"display_id '{display_id}' is already used (displays table)"
+
+
+def check_display_id_free(
+    connection: sqlite3.Connection, display_id: str, env_tokens: Collection[str]
+) -> None:
+    """Raise DisplayError if display_id is in FRAMEFLOW_DISPLAY_TOKENS or the displays table."""
+
     if display_id in env_tokens:
         raise DisplayError(f"display_id '{display_id}' is already used (FRAMEFLOW_DISPLAY_TOKENS)")
-    repository = DisplayRepository(connection)
-    if repository.get(display_id) is not None:
-        raise DisplayError(f"display_id '{display_id}' is already used (displays table)")
+    if DisplayRepository(connection).get(display_id) is not None:
+        raise DisplayError(table_id_used(display_id))
+
+
+@dataclass(frozen=True)
+class DisplaySecret:
+    """A new display token with its digest and stored ciphertext. Kept out of repr."""
+
+    token: str = field(repr=False)
+    digest: str = field(repr=False)
+    ciphertext: str = field(repr=False)
+
+
+def new_display_secret(
+    cipher: LinkCipher,
+    display_id: str,
+    *,
+    env_tokens: dict[str, str],
+    admin_token: str | None,
+    remember: Callable[[str], None] | None = None,
+) -> DisplaySecret:
+    """Make a display token unequal to every configured one, its digest and its ciphertext.
+
+    Writes nothing, so it can run before the display's library exists (Add album). The
+    ciphertext uses AAD `display:<display_id>`. Raises TokenGenerationError.
+    """
 
     taken = set(env_tokens.values())
     if admin_token is not None:
@@ -91,14 +143,11 @@ def add_display(
     token = new_token(taken)
     if remember is not None:
         remember(token)
-    ciphertext = cipher.encrypt_display_token(display_id, token)
-    try:
-        repository.add(display_id, library_id, token_digest(token), ciphertext)
-    except DisplayExistsError:
-        raise DisplayError(f"display_id '{display_id}' is already used (displays table)") from None
-    except NoSuchLibraryError:
-        raise DisplayError(f"no library '{library_id}'") from None
-    return token
+    return DisplaySecret(
+        token=token,
+        digest=token_digest(token),
+        ciphertext=cipher.encrypt_display_token(display_id, token),
+    )
 
 
 def table_display(

@@ -17,6 +17,11 @@ docker compose exec frameflow frameflow admin <command>
    It says what FrameFlow reads and stores, and which links work (see
    [Link forms](#link-forms)).
 2. Check the room: `FRAMEFLOW_MAX_REFERENCE_LIBRARIES` (default 10) caps reference libraries.
+
+   With the [admin page](admin-access.md#add-album) on, steps 3 and 4 are one form:
+   **Libraries → Add album** asks for the library ID, name, link and first display ID, stores
+   both and shows the display URL. Then go on at step 5.
+
 3. Add the library. The link is read from a hidden prompt, never from an argument:
 
    ```bash
