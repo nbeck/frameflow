@@ -3,6 +3,7 @@
 {% block content %}
 <p class="crumbs"><a href="/admin/displays">Displays</a> / <a href="/admin/displays/{{ display_id }}"><code>{{ display_id }}</code></a></p>
 {% if notice %}<p class="notice caution">{{ notice }}</p>{% endif %}
+{% if sync_note %}<p class="notice caution">{{ sync_note }}</p>{% endif %}
 <section class="card panel">
   <label class="field-label" for="display-url">Display URL</label>
   <div class="url-row">

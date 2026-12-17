@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Add album{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/libraries">Libraries</a> / Add album</p>
+<section class="card panel">
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  {% if used >= limit %}<p class="notice caution">{{ used }} of {{ limit }} album libraries used. Raise FRAMEFLOW_MAX_REFERENCE_LIBRARIES to add more.</p>{% endif %}
+  <form method="post" action="/admin/albums/new">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="library_id">Library ID</label>
+    <input class="field" id="library_id" name="library_id" type="text" value="{{ entered_library }}" maxlength="32" autocomplete="off" spellcheck="false" required aria-describedby="library-id-hint">
+    <p class="hint" id="library-id-hint">a-z, 0-9 and -; for example smith-family</p>
+    <label class="field-label" for="name">Name</label>
+    <input class="field" id="name" name="name" type="text" value="{{ entered_name }}" maxlength="100" autocomplete="off" required>
+    <label class="field-label" for="link">Shared album link</label>
+    <input class="field" id="link" name="link" type="password" maxlength="2048" autocomplete="off" spellcheck="false" autocapitalize="off" required aria-describedby="link-hint">
+    <p class="hint" id="link-hint">The link is encrypted when saved and can never be shown again.</p>
+    <label class="field-label" for="display_id">First display ID</label>
+    <input class="field" id="display_id" name="display_id" type="text" value="{{ entered_display }}" maxlength="64" autocomplete="off" spellcheck="false" required aria-describedby="display-id-hint">
+    <p class="hint" id="display-id-hint">letters, numbers, - and _; for example grandma-kitchen</p>
+    <p class="actions">
+      <button class="button" type="submit">Add album</button>
+      <a class="button quiet" href="/admin/libraries">Cancel</a>
+    </p>
+  </form>
+</section>
+{% endblock %}

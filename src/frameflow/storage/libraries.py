@@ -10,7 +10,7 @@ from datetime import datetime
 
 from frameflow.domain import Library
 
-from .displays import DisplayChangedError
+from .displays import DisplayChangedError, DisplayExistsError
 from .photos import AVAILABLE_RULE
 from .schema import DEFAULT_LIBRARY_ID
 
@@ -200,6 +200,54 @@ class LibraryRepository:
             if "libraries.id" in str(exc):
                 raise LibraryExistsError(library.id) from exc
             raise
+        except BaseException:
+            self._connection.rollback()
+            raise
+        self._connection.commit()
+
+    def add_reference_with_display(
+        self,
+        library: Library,
+        limit: int,
+        display_id: str,
+        token_sha256: str,
+        token_ciphertext: str,
+    ) -> None:
+        """Store a new reference library and its first display in one transaction (AD3a).
+
+        One BEGIN IMMEDIATE: the cap count, the library insert and the display insert. Raises
+        LibraryLimitError, LibraryExistsError or DisplayExistsError; any failure rolls both
+        inserts back, so a library is never stored without its display or the reverse.
+        """
+
+        if library.provider == "local":
+            raise ValueError("add_reference_with_display stores reference libraries only")
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            count = self.count_reference()
+            if count >= limit:
+                raise LibraryLimitError(count, limit)
+            try:
+                self._connection.execute(
+                    "INSERT INTO libraries (id, name, provider, link_token_enc)"
+                    " VALUES (?, ?, ?, ?)",
+                    (library.id, library.name, library.provider, library.link_token_enc),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "libraries.id" in str(exc):
+                    raise LibraryExistsError(library.id) from None
+                raise
+            try:
+                self._connection.execute(
+                    "INSERT INTO displays (display_id, library_id, token_sha256, token_ciphertext)"
+                    " VALUES (?, ?, ?, ?)",
+                    (display_id, library.id, token_sha256, token_ciphertext),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "displays.display_id" in str(exc):
+                    raise DisplayExistsError(display_id) from None
+                # A token_sha256 collision needs a SHA-256 collision; never echo the value.
+                raise sqlite3.IntegrityError("display could not be stored") from None
         except BaseException:
             self._connection.rollback()
             raise

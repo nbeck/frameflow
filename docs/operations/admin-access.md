@@ -166,6 +166,27 @@ page shows `invalid (ignored)`, and startup logs a WARNING naming the setting (n
 every display URL, as they can the album links. Keep backups of the database and the key apart
 ([Backup and Restore](backup-restore.md)).
 
+## Add album
+
+**Libraries → Add album** adds an iCloud album library and its first display in one step. It
+asks for:
+
+- **Library ID**: a-z, 0-9 and `-`, for example `smith-family`.
+- **Name**: 1-100 printable characters.
+- **Shared album link**: either form in [Link forms](reference-mode.md#link-forms). The field
+  hides what you paste; the link is encrypted when saved and can never be shown again, not even
+  after a refused form.
+- **First display ID**: letters, numbers, `-` and `_`.
+
+On success the page shows the new display URL, as **Add display** does. Photos appear after the
+first sync. If the sync worker is not running, the page says what to do:
+restart FrameFlow, or first set `FRAMEFLOW_REFERENCE_SYNC_ENABLED=true`.
+
+The form is refused, and nothing is stored, when the cap in `FRAMEFLOW_MAX_REFERENCE_LIBRARIES`
+is reached (the button is then disabled), when the library or display ID is already used, or
+when the link is not a supported form. Each try logs one `admin_action: ... action=add_album`
+line with the IDs, never the link. Relink or remove a library with `frameflow admin library`.
+
 ## Turning it off
 
 Remove any one of the three `FRAMEFLOW_` settings above and restart the container. `/admin`
