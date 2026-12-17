@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/admin/libraries">Libraries</a> / <a href="/admin/libraries/{{ library.id }}"><code>{{ library.id }}</code></a></p>
+<section class="card panel">
+  <p class="notice caution">{{ text }}</p>
+  <p class="actions"><a class="button quiet" href="/admin/libraries/{{ library.id }}">Back to {{ library.name }}</a></p>
+</section>
+{% endblock %}

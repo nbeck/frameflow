@@ -1,15 +1,17 @@
-"""Reference libraries: the add checks and Add album (ADR-0014, ADR-0015).
+"""Reference libraries: add, replace link, accept held sync, remove (ADR-0014, ADR-0015).
 
-Shared by `frameflow admin library add` and the /admin Add album page, so both refuse the
+Shared by `frameflow admin library …` and the /admin library pages, so both refuse the
 same input with the same words. Every LibraryError message is safe to show: it names IDs
 and rules only, never a link, token, key or ciphertext.
 """
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from frameflow.config.loader import DISPLAY_ID_PATTERN
 from frameflow.domain import Library, is_valid_library_id
@@ -26,6 +28,7 @@ from frameflow.storage import (
     LibraryExistsError,
     LibraryLimitError,
     LibraryRepository,
+    RemovalCounts,
 )
 
 MAX_NAME_LENGTH = 100
@@ -33,6 +36,7 @@ LIBRARY_ID_RULE = "library id must be 1-32 characters from a-z, 0-9 and '-'"
 DEFAULT_EXISTS = "the default library already exists and is local"
 NAME_RULE = f"must be 1-{MAX_NAME_LENGTH} printable characters"
 DISPLAY_ID_RULE = "display id must be 1-64 letters, numbers, - and _"
+DEFAULT_NOT_REMOVABLE = "the default library cannot be removed"
 
 
 class LibraryError(Exception):
@@ -41,6 +45,36 @@ class LibraryError(Exception):
     def __init__(self, message: str, *, usage: bool = False) -> None:
         super().__init__(message)
         self.usage = usage
+
+
+class NoSuchLibraryError(LibraryError):
+    """No library with that ID (or it was removed meanwhile)."""
+
+    def __init__(self, library_id: str) -> None:
+        super().__init__(f"no library '{library_id}'")
+
+
+class LocalLibraryError(LibraryError):
+    """The action needs a reference library; this one is local."""
+
+
+class ProviderMismatchError(LibraryError):
+    """A replacement link of the other form (Q5: refused; add a new library instead)."""
+
+    def __init__(self, library_id: str, link_provider: str, library_provider: str) -> None:
+        super().__init__(
+            f"that link is for provider {link_provider}; "
+            f"library '{library_id}' is {library_provider}"
+        )
+        self.link_provider = link_provider
+        self.library_provider = library_provider
+
+
+class NotHeldError(LibraryError):
+    """Accept held sync on a library with no held sync."""
+
+    def __init__(self, library_id: str) -> None:
+        super().__init__(f"library '{library_id}' has no held sync; nothing to accept")
 
 
 def check_library_id(value: str) -> str:
@@ -156,3 +190,119 @@ def add_album(
     except DisplayExistsError:
         raise DisplayError(table_id_used(display_id)) from None
     return AddedAlbum(library=library, display_id=display_id, token=secret.token)
+
+
+def existing_library(repository: LibraryRepository, library_id: str) -> Library:
+    """The stored library, or NoSuchLibraryError."""
+
+    library = repository.get(library_id)
+    if library is None:
+        raise NoSuchLibraryError(library_id)
+    return library
+
+
+def relink_target(repository: LibraryRepository, library_id: str) -> Library:
+    """The reference library whose link may be replaced. Checked before the link is read."""
+
+    library = existing_library(repository, library_id)
+    if library.provider == "local":
+        raise LocalLibraryError(f"library '{library_id}' is local and has no link")
+    return library
+
+
+def replace_link(
+    repository: LibraryRepository, cipher: LinkCipher, library: Library, link: ShareLink
+) -> None:
+    """Store a new link for a reference library (same form only, Q5).
+
+    set_link resets the sync state, so the next poll relists the album; photos, history,
+    displays and caches stay until that poll. Raises ProviderMismatchError, or
+    NoSuchLibraryError if the library was removed meanwhile.
+    """
+
+    if link.provider != library.provider:
+        raise ProviderMismatchError(library.id, link.provider, library.provider)
+    if not repository.set_link(library.id, cipher.encrypt(library.id, link.token)):
+        raise NoSuchLibraryError(library.id)
+
+
+def accept_held_sync(repository: LibraryRepository, library_id: str) -> None:
+    """Let the next poll apply a held (anomaly) sync once (ADR-0013). Nothing changes now.
+
+    Raises NoSuchLibraryError, LocalLibraryError, or NotHeldError when nothing is held.
+    """
+
+    library = existing_library(repository, library_id)
+    if library.provider == "local":
+        raise LocalLibraryError(f"library '{library_id}' is local and is never held")
+    if not repository.accept_sync(library_id):
+        raise NotHeldError(library_id)
+
+
+@dataclass(frozen=True)
+class RemovedLibrary:
+    """What a removal deleted, and any cache directories it could not delete."""
+
+    counts: RemovalCounts
+    cache_removed: bool
+    cache_left: list[Path]
+
+
+def remove_library(
+    repository: LibraryRepository, generated: Path, library_id: str
+) -> RemovedLibrary:
+    """Remove a library with its photos, history and displays (one transaction), then its
+    display cache directories. Rows stay removed even when a directory cannot be deleted.
+
+    Raises LibraryError (usage) for the default library, NoSuchLibraryError, or sqlite3.Error.
+    """
+
+    if library_id == DEFAULT_LIBRARY_ID:
+        raise LibraryError(DEFAULT_NOT_REMOVABLE, usage=True)
+    counts = repository.remove_with_data(library_id)
+    if counts is None:
+        raise NoSuchLibraryError(library_id)
+    removed, left = remove_cache(generated, library_id)
+    return RemovedLibrary(counts=counts, cache_removed=removed, cache_left=left)
+
+
+def cache_directories(generated: Path, slug: str) -> list[Path]:
+    """Return this library's display cache directories under every recipe directory.
+
+    A candidate is kept only if it is a real directory (not a symlink) whose resolved path is
+    exactly <generated>/display/<recipe>/<slug>, so nothing outside the cache is ever named.
+    """
+
+    root = (generated / "display").resolve(strict=False)
+    if not root.is_dir():
+        return []
+    found = []
+    for recipe in sorted(root.iterdir()):
+        candidate = recipe / slug
+        if candidate.is_symlink() or not candidate.is_dir():
+            continue
+        resolved = candidate.resolve(strict=True)
+        if resolved.parent.parent == root and resolved.name == slug:
+            found.append(resolved)
+    return found
+
+
+def remove_cache(generated: Path, slug: str) -> tuple[bool, list[Path]]:
+    """Delete the library's cache directories. Returns (any removed, directories left behind)."""
+
+    removed = False
+    failed: list[Path] = []
+    for directory in cache_directories(generated, slug):
+        errors: list[str] = []
+
+        def record(
+            _function: object, path: str, _exc: BaseException, errors: list[str] = errors
+        ) -> None:
+            errors.append(path)
+
+        shutil.rmtree(directory, onexc=record)
+        if errors or directory.exists():
+            failed.append(directory)
+        else:
+            removed = True
+    return removed, failed

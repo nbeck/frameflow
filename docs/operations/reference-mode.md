@@ -90,12 +90,13 @@ with a photo count of 0.
 
 **Recovery.**
 
-1. Do **not** run `accept-sync`. It would apply the empty listing and remove the library's
-   photos.
+1. Do **not** run `accept-sync` or press **Accept held sync** on the admin page. It would
+   apply the empty listing and remove the library's photos.
 2. Make sure the running version has the fix (see the changelog). An older version empties
    the album again at its next poll.
 3. Ask the owner to turn the album's Public Website setting off and on in Photos.
-4. If the link is the same, do nothing more. If the owner got a new link, replace it:
+4. If the link is the same, do nothing more. If the owner got a new link, replace it with
+   **Replace link** on the library's [admin page](admin-access.md#library-actions), or:
 
    ```bash
    docker compose exec frameflow frameflow admin library set-link <slug>
@@ -128,6 +129,8 @@ link. A library cannot change provider in place, and display history does not mo
    - a `ck` library: `library remove <old-slug>`.
 
 ## Remove a family
+
+Use **Remove library** on the library's [admin page](admin-access.md#library-actions), or:
 
 ```bash
 docker compose exec frameflow frameflow admin library remove <slug>
@@ -196,7 +199,8 @@ earlier listing of that library succeeded on. So:
 
 To bring a family back, ask the owner to turn the link on again and send it. Turning a link
 off and on in Photos gives a new URL, and the old one never works again, so always replace
-it. This resets the library and lists the album again:
+it. This resets the library and lists the album again. Use **Replace link** on the library's
+[admin page](admin-access.md#library-actions), or:
 
 ```bash
 docker compose exec frameflow frameflow admin library set-link <slug>

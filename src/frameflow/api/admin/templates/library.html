@@ -3,6 +3,7 @@
 {% block title %}{{ detail.library.name }}{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="/admin/libraries">Libraries</a> / <code>{{ detail.library.id }}</code></p>
+{% if notice %}<p class="notice ok" role="status">{{ notice }}{% if sync_note %} {{ sync_note }}{% endif %}</p>{% endif %}
 <section class="card">
   <h2>Library</h2>
   <dl class="facts">
@@ -16,6 +17,19 @@
     <dt>Skipped Live Photo video parts</dt><dd>{{ detail.skipped_live_video_parts }}</dd>
     {% if detail.cache is not none %}<dt>Display image cache</dt><dd>{{ detail.cache }}</dd>{% endif %}
   </dl>
+  {% if detail.library.id != "default" and detail.library.provider != "local" %}
+  {% if held %}
+  <p class="notice caution">A sync is held: it would change more than half of this album's photos. Accept it if the album really changed. It applies at the next scheduled poll.</p>
+  <form method="post" action="/admin/libraries/{{ detail.library.id }}/accept-sync" class="actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="button" type="submit">Accept held sync</button>
+  </form>
+  {% endif %}
+  <p class="actions">
+    <a class="button quiet" href="/admin/libraries/{{ detail.library.id }}/link">Replace link</a>
+    <a class="button quiet" href="/admin/libraries/{{ detail.library.id }}/remove">Remove library</a>
+  </p>
+  {% endif %}
 </section>
 <section class="card">
   <h2>Displays</h2>

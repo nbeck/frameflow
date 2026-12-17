@@ -8,6 +8,7 @@ encrypted link, a table display with a token digest, and an environment display 
 import base64
 import logging
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -37,6 +38,8 @@ PAGES = [
     "/admin/displays/hallway",
     "/admin/settings",
     "/admin/albums/new",
+    "/admin/libraries/family/link",
+    "/admin/libraries/family/remove",
 ]
 ROUTES = [*PAGES, "/admin/static/admin.css", "/admin/no-such-page"]
 
@@ -294,3 +297,113 @@ def test_add_album_never_shows_or_logs_the_link(
         for text in (logged, headers_text, refused_bodies, out, err):
             assert secret not in text, secret[:12]
     assert "admin_action_failed: action=add_album error=RuntimeError" in logged
+
+
+def test_library_actions_never_show_or_log_the_link(
+    admin_page: Any,
+    admin_data: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Replace link, Accept held sync and Remove library (AD3b): the link, its token and the
+    link key never appear in a body, header, log record or console output, on success or on
+    any refusal; every link input is a password field with no value."""
+
+    secrets = {**SECRETS, "FRAMEFLOW_LINK_KEY": VALID_LINK_KEY}
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FRAMEFLOW_GENERATED_PATH", str(tmp_path / "generated"))
+    get_settings.cache_clear()
+    get_auth_config.cache_clear()
+    caplog.set_level(logging.DEBUG)
+    client = TestClient(app, base_url="https://frame.example.test", follow_redirects=False)
+    headers = {"Cf-Access-Jwt-Assertion": admin_page.token()}
+    csrf = csrf_token("subject-1234")
+    connection = admin_data.connection
+
+    def post(path: str, token: str | None = csrf, **fields: str) -> Any:
+        data = dict(fields)
+        if token is not None:
+            data["csrf"] = token
+        return client.post(f"/admin/libraries/family/{path}", data=data, headers=headers)
+
+    def relink(token: str | None = csrf, link: str = ALBUM_LINK) -> Any:
+        return post("link", token, link=link)
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        link = _args[3] if len(_args) > 3 else _kwargs["link"]
+        raise RuntimeError(f"leak {link.token} {ALBUM_LINK}")
+
+    connection.execute("UPDATE libraries SET status_detail = 'anomaly' WHERE id = 'family'")
+    connection.commit()
+    refused = [
+        relink(token=None),
+        relink(token="0" * 64),
+        relink(link=LEGACY_LINK),
+        relink(link=f"{ALBUM_LINK}?x=1"),
+        relink(link=f"{ALBUM_LINK} {ALBUM_LINK}"),
+        relink(link="https://www.icloud.com/sharedalbum/#"),
+        post("accept-sync", token=None),
+        post("remove", token="0" * 64, confirm="family"),
+        post("remove", confirm="Family"),
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr("frameflow.api.admin.routes.replace_link", boom)
+        refused.append(relink())
+    connection.execute(
+        "CREATE TRIGGER fail_update BEFORE UPDATE ON libraries "
+        "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+    )
+    refused.append(relink())
+    refused.append(post("accept-sync"))
+    connection.execute("DROP TRIGGER fail_update")
+    with monkeypatch.context() as patch:
+        patch.delenv("FRAMEFLOW_LINK_KEY")
+        get_settings.cache_clear()
+        refused.append(relink())
+    get_settings.cache_clear()
+    done = [relink()]  # a new link clears the hold, so hold again before accepting
+    connection.execute("UPDATE libraries SET status_detail = 'anomaly' WHERE id = 'family'")
+    connection.commit()
+    done.append(post("accept-sync"))
+    refused.append(post("accept-sync"))  # nothing held any more
+    pages = [
+        client.get(path, headers=headers)
+        for path in (
+            "/admin/libraries/family/link",
+            "/admin/libraries/family?done=relinked",
+            "/admin/libraries/family/remove",
+        )
+    ]
+    done.append(post("remove", confirm="family"))
+    pages.append(client.get("/admin/libraries?removed=family", headers=headers))
+
+    assert [r.status_code for r in refused] == [
+        403, 403, 400, 400, 400, 400, 403, 403, 400, 500, 503, 503, 503, 409
+    ]  # fmt: skip
+    assert [r.status_code for r in done] == [303, 303, 303]
+    assert [r.status_code for r in pages] == [200, 200, 200, 200]
+
+    link_inputs = [
+        tag
+        for r in [*refused, *pages]
+        for tag in re.findall(r"<input[^>]*name=\"link\"[^>]*>", r.text)
+    ]
+    assert len(link_inputs) == 8  # the form, and the 7 link refusals past the CSRF check
+    for tag in link_inputs:
+        assert 'type="password"' in tag and "value=" not in tag
+
+    out, err = capsys.readouterr()
+    records = [record for record in caplog.records if record.name != "httpx2"]
+    logged = "\n".join(
+        f"{r.getMessage()} {r.args!r} {r.exc_text or ''} {r.exc_info!r}" for r in records
+    )
+    responses = [*refused, *done, *pages]
+    headers_text = "\n".join(f"{k}: {v}" for r in responses for k, v in r.headers.items())
+    bodies = "\n".join(r.text for r in responses)
+    for secret in [ALBUM_LINK, ALBUM_TOKEN, LEGACY_LINK, LEGACY_TOKEN, VALID_LINK_KEY]:
+        for text in (logged, headers_text, bodies, out, err):
+            assert secret not in text, secret[:12]
+    assert "admin_action_failed: action=replace_link error=RuntimeError" in logged

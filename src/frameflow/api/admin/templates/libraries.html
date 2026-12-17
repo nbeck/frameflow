@@ -2,7 +2,9 @@
 {% from "_macros.html" import library_table %}
 {% block title %}Libraries{% endblock %}
 {% block content %}
-<p class="lede">Add an iCloud album here. Relink or remove a library with the frameflow admin library command.</p>
+<p class="lede">Add an iCloud album here. Open a library to replace its link or remove it.</p>
+{% if removed %}<p class="notice ok" role="status">Library {{ removed }} removed. Its displays' URLs no longer work.</p>{% endif %}
+{% if cache_left %}<p class="notice caution" role="alert">The library was removed, but some cached images could not be deleted. See the log.</p>{% endif %}
 <p class="actions">
   {% if used < limit %}<a class="button" href="/admin/albums/new">Add album</a>{% else %}<button class="button" type="button" disabled aria-describedby="album-cap">Add album</button>{% endif %}
   <span class="hint" id="album-cap">{{ used }} of {{ limit }} album libraries used</span>

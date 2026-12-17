@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The /admin router (ADR-0015): Access-protected pages, display actions and static files.
 
-The display actions (AD2b) are the only writes. Every POST needs the CSRF field; every write
-takes the shared write lock; each action logs one `admin_action` audit line with the
-operator's email, IDs and outcome, never a token, digest, ciphertext or JWT.
+The display actions (AD2b) and the library actions (AD3) are the only writes. Every POST
+needs the CSRF field; every write takes the shared write lock; each action logs one
+`admin_action` audit line with the operator's email, IDs and outcome, never a token,
+digest, ciphertext, link or JWT.
 """
 
 import re
@@ -73,8 +74,15 @@ from frameflow.services.libraries import (
     DISPLAY_ID_RULE,
     NAME_RULE,
     LibraryError,
+    NoSuchLibraryError,
+    NotHeldError,
+    ProviderMismatchError,
+    accept_held_sync,
     add_album,
     check_album_form,
+    parse_link,
+    remove_library,
+    replace_link,
 )
 from frameflow.services.photo_service import write_lock
 from frameflow.services.reference_fetch import ApplePause, get_apple_pause
@@ -224,8 +232,12 @@ def admin_libraries(
     identity: Identity,
     data: Data,
     settings: Annotated[Settings, Depends(get_settings)],
+    removed: str | None = None,
+    cache_left: str | None = None,
 ) -> Response:
     used, limit = _cap(settings, data.library_rows)
+    # The notice names only an ID that could be a library; anything else is dropped.
+    notice = removed if removed is not None and is_valid_library_id(removed) else None
     return _render(
         request,
         identity,
@@ -234,6 +246,8 @@ def admin_libraries(
         libraries=data.libraries,
         used=used,
         limit=limit,
+        removed=notice,
+        cache_left=notice is not None and cache_left == "1",
     )
 
 
@@ -244,6 +258,7 @@ def admin_library(
     data: Data,
     settings: Annotated[Settings, Depends(get_settings)],
     library_id: str,
+    done: str | None = None,
 ) -> Response:
     library = next((row for row in data.library_rows if row.id == library_id), None)
     view = next((row for row in data.libraries if row.id == library_id), None)
@@ -257,7 +272,17 @@ def admin_library(
         settings.reference_cache_max_mb,
         data.displays,
     )
-    return _render(request, identity, "library.html", "libraries", detail=detail)
+    notice = DONE_NOTICES.get(done or "")
+    return _render(
+        request,
+        identity,
+        "library.html",
+        "libraries",
+        detail=detail,
+        notice=notice,
+        sync_note=_sync_note(request, settings) if notice is not None else None,
+        held=library.status_detail == "anomaly",
+    )
 
 
 @router.get("/displays")
@@ -314,7 +339,10 @@ async def require_csrf(request: Request, identity: Identity) -> dict[str, str]:
     token = form.get("csrf")
     if not isinstance(token, str) or not verify_csrf(identity.sub, token):
         display_id = request.path_params.get("display_id")
-        if request.url.path.startswith("/admin/albums/"):
+        library_id = request.path_params.get("library_id")
+        if isinstance(library_id, str) and is_valid_library_id(library_id):
+            back = f"/admin/libraries/{library_id}"
+        elif request.url.path.startswith(("/admin/albums/", "/admin/libraries/")):
             back = "/admin/libraries"
         elif isinstance(display_id, str) and _valid_display_id(display_id):
             back = f"/admin/displays/{display_id}"
@@ -826,6 +854,242 @@ def admin_album_add(
         "Photos appear after the first sync.",
         _sync_note(request, settings),
     )
+
+
+# --- Library actions: replace link, accept held sync, remove (AD3b, ADR-0015) -------------
+#
+# Same rules as Add album: the link is read only from the POST body and never shown, logged
+# or put in an exception. The default library and local libraries have no actions (404).
+
+LINK_FORMS = {"ck": "a current album link", "ss": "a legacy album link"}
+LIBRARY_FORMS = {"ck": "current album links", "ss": "legacy album links"}
+DONE_NOTICES = {
+    "relinked": "Link replaced. The next sync uses it.",
+    "accepted": "Held sync accepted. It applies at the next scheduled poll.",
+}
+NOT_HELD = "No held sync; nothing to accept."
+CACHE_LEFT = "The library was removed, but some cached images could not be deleted. See the log."
+
+
+def _action_library(libraries: LibraryRepository, library_id: str) -> Library | None:
+    """The reference library for an action route, or None (default, local, unknown: 404)."""
+
+    if not is_valid_library_id(library_id) or library_id == DEFAULT_LIBRARY_ID:
+        return None
+    library = libraries.get(library_id)
+    return None if library is None or library.provider == "local" else library
+
+
+def _library_not_found(
+    identity: AdminIdentity, action: str, library_id: str
+) -> StarletteHTTPException:
+    shown = library_id if is_valid_library_id(library_id) else "-"
+    _audit(identity, action, shown, "-", "not_found")
+    return StarletteHTTPException(status_code=404)
+
+
+def _library_message(
+    request: Request,
+    identity: AdminIdentity,
+    status_code: int,
+    library: Library,
+    title: str,
+    text: str,
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "library_message.html",
+        "libraries",
+        status_code=status_code,
+        heading=title,
+        text=text,
+        library=library,
+    )
+
+
+def _mismatch_text(exc: ProviderMismatchError) -> str:
+    """Names the two link forms, never the link (Q5: a change of form is refused)."""
+
+    return (
+        f"That is {LINK_FORMS.get(exc.link_provider, 'another kind of link')}; this library "
+        f"uses {LIBRARY_FORMS.get(exc.library_provider, 'another kind')}. To change form, "
+        "add a new library."
+    )
+
+
+def _link_form(
+    request: Request,
+    identity: AdminIdentity,
+    library: Library,
+    status_code: int = 200,
+    error: str | None = None,
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "library_link.html",
+        "libraries",
+        status_code=status_code,
+        library=library,
+        error=error,
+    )
+
+
+@router.get("/libraries/{library_id}/link")
+def admin_library_link_form(
+    request: Request,
+    identity: Identity,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    library_id: str,
+) -> Response:
+    library = _action_library(libraries, library_id)
+    if library is None:
+        raise StarletteHTTPException(status_code=404)
+    return _link_form(request, identity, library)
+
+
+@router.post("/libraries/{library_id}/link")
+def admin_library_link(
+    request: Request,
+    identity: Identity,
+    form: Form,
+    connection: Connection,
+    settings: Config,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    library_id: str,
+) -> Response:
+    # Read once; never passed to a template, a log call or an exception.
+    link_text = form.pop("link", "")
+    library = _action_library(libraries, library_id)
+    if library is None:
+        raise _library_not_found(identity, "replace_link", library_id)
+
+    def refuse(status_code: int, error: str, outcome: str = "refused") -> Response:
+        _audit(identity, "replace_link", library_id, "-", outcome)
+        return _link_form(request, identity, library, status_code, error)
+
+    try:
+        cipher = _write_cipher(settings, connection)
+        if cipher is None:
+            return refuse(503, NO_KEY)
+        try:
+            link = parse_link(link_text)
+            with write_lock:
+                replace_link(LibraryRepository(connection), cipher, library, link)
+        except NoSuchLibraryError:
+            raise _library_not_found(identity, "replace_link", library_id) from None
+        except ProviderMismatchError as exc:
+            return refuse(400, _mismatch_text(exc))
+        except LibraryError as exc:
+            return refuse(400, _sentence(str(exc)))
+        except sqlite3.Error:
+            return refuse(503, DB_BUSY, "error")
+    except StarletteHTTPException:
+        raise
+    except Exception as exc:  # last-resort guard: no traceback that could hold the link
+        _log_unexpected("replace_link", exc)
+        return refuse(500, UNEXPECTED, "error")
+    _audit(identity, "replace_link", library_id, "-", "ok")
+    return RedirectResponse(f"/admin/libraries/{library_id}?done=relinked", status_code=303)
+
+
+@router.post("/libraries/{library_id}/accept-sync")
+def admin_library_accept_sync(
+    request: Request,
+    identity: Identity,
+    _form: Form,
+    connection: Connection,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    library_id: str,
+) -> Response:
+    library = _action_library(libraries, library_id)
+    if library is None:
+        raise _library_not_found(identity, "accept_sync", library_id)
+    title = f"Accept held sync for {library.name}"
+    try:
+        with write_lock:
+            accept_held_sync(LibraryRepository(connection), library_id)
+    except NoSuchLibraryError:
+        raise _library_not_found(identity, "accept_sync", library_id) from None
+    except NotHeldError:
+        _audit(identity, "accept_sync", library_id, "-", "refused")
+        return _library_message(request, identity, 409, library, title, NOT_HELD)
+    except sqlite3.Error:
+        _audit(identity, "accept_sync", library_id, "-", "error")
+        return _library_message(request, identity, 503, library, title, DB_BUSY)
+    _audit(identity, "accept_sync", library_id, "-", "ok")
+    return RedirectResponse(f"/admin/libraries/{library_id}?done=accepted", status_code=303)
+
+
+def _library_remove_page(
+    request: Request,
+    identity: AdminIdentity,
+    libraries: LibraryRepository,
+    library: Library,
+    status_code: int = 200,
+    error: str | None = None,
+) -> Response:
+    return _render(
+        request,
+        identity,
+        "library_remove.html",
+        "libraries",
+        status_code=status_code,
+        library=library,
+        photos=libraries.photo_counts().get(library.id, 0),
+        displays=libraries.display_count(library.id),
+        error=error,
+    )
+
+
+@router.get("/libraries/{library_id}/remove")
+def admin_library_remove_confirm(
+    request: Request,
+    identity: Identity,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    library_id: str,
+) -> Response:
+    library = _action_library(libraries, library_id)
+    if library is None:
+        raise StarletteHTTPException(status_code=404)
+    return _library_remove_page(request, identity, libraries, library)
+
+
+@router.post("/libraries/{library_id}/remove")
+def admin_library_remove(
+    request: Request,
+    identity: Identity,
+    form: Form,
+    connection: Connection,
+    settings: Config,
+    libraries: Annotated[LibraryRepository, Depends(get_library_repository)],
+    reference_sync: Annotated[ReferenceSyncState, Depends(get_reference_sync_state)],
+    library_id: str,
+) -> Response:
+    library = _action_library(libraries, library_id)
+    if library is None:
+        raise _library_not_found(identity, "remove_library", library_id)
+    if form.get("confirm", "").strip() != library_id:
+        _audit(identity, "remove_library", library_id, "-", "refused")
+        return _library_remove_page(request, identity, libraries, library, 400, MISMATCH)
+    try:
+        with write_lock:
+            result = remove_library(
+                LibraryRepository(connection), Path(settings.generated_path), library_id
+            )
+    except NoSuchLibraryError:
+        raise _library_not_found(identity, "remove_library", library_id) from None
+    except sqlite3.Error:
+        _audit(identity, "remove_library", library_id, "-", "error")
+        return _library_remove_page(request, identity, libraries, library, 503, DB_BUSY)
+    # The overview drops the last poll now; the worker drops the schedule at its next refresh.
+    reference_sync.forget(library_id)
+    for path in result.cache_left:
+        _audit_logger.warning("admin_cache_not_removed: library_id=%s path=%s", library_id, path)
+    _audit(identity, "remove_library", library_id, "-", "ok")
+    left = "&cache_left=1" if result.cache_left else ""
+    return RedirectResponse(f"/admin/libraries?removed={library_id}{left}", status_code=303)
 
 
 @router.get("/settings")
