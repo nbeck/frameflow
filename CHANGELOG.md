@@ -24,6 +24,11 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
 
 ### Changed
 
+- Database schema v11 (issue #146, RM8): `photos.content_hash` is renamed `photo_key`, with
+  its index (`idx_photos_photo_key`) and `photo_history`'s foreign key. Reference photos store
+  a provider-scoped ID there, not a content hash. No behavior change. The first start
+  migrates v10 to v11 after writing `<database>.v10.bak`; to roll back, restore that backup
+  and run the previous image together.
 - An older `www.icloud.com/sharedalbum` link is no longer refused with an Upgrade Album
   message. A legacy link whose album code is missing or not valid gets one fixed message
   asking for the full link again. The album owner notice and security guide match.

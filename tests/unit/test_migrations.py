@@ -1,6 +1,6 @@
-"""Schema migrations: the v4 -> v10 chain, the v6 photos rebuild, the v7 libraries step, the
+"""Schema migrations: the v4 -> v11 chain, the v6 photos rebuild, the v7 libraries step, the
 v8 change-detection columns, the v9 history lookup index, the v10 display ciphertext column,
-and the backup."""
+the v11 content_hash -> photo_key rename, and the backup."""
 
 import sqlite3
 from pathlib import Path
@@ -160,9 +160,12 @@ def _create(path: Path, schema: str, version: int, photos: int = 4) -> None:
 
 
 def _snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+    """Photos and history; Photo.id is read from content_hash before v11, photo_key after."""
+
+    key = "photo_key" if "photo_key" in _photo_columns(connection) else "content_hash"
     return {
         "photos": connection.execute(
-            "SELECT id, library_id, source_path, content_hash, file_size, width, height,"
+            f"SELECT id, library_id, source_path, {key}, file_size, width, height,"  # noqa: S608 (test column name)
             " image_format, modified_at, available FROM photos ORDER BY id"
         ).fetchall(),
         "history": connection.execute(
@@ -195,7 +198,9 @@ def _shape(connection: sqlite3.Connection) -> dict[str, object]:
     )
     for table in tables:
         shape[f"{table} columns"] = connection.execute(f"PRAGMA table_info({table})").fetchall()
-        indexes = sorted(connection.execute(f"PRAGMA index_list({table})").fetchall())
+        indexes = sorted(
+            connection.execute(f"PRAGMA index_list({table})").fetchall(), key=lambda row: row[1]
+        )
         shape[f"{table} indexes"] = [
             (index[1:], connection.execute(f"PRAGMA index_info({index[1]})").fetchall())
             for index in indexes
@@ -233,7 +238,7 @@ def test_migration_keeps_every_photo_id_and_history_row(
     connection = initialize_database(path)
     try:
         after = _snapshot(connection)
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert [(row[0], row[2], row[3]) for row in after["photos"]] == photos_before
         assert len(after["photos"]) == 3
         assert all(row[9] == (0 if row[2] is None else 1) for row in after["photos"])
@@ -274,13 +279,13 @@ def test_migration_keeps_autoincrement_sequence(tmp_path: Path) -> None:
             "SELECT seq FROM sqlite_sequence WHERE name = 'photos'"
         ).fetchone() == (4,)
         connection.execute(
-            "INSERT INTO photos (library_id, source_path, content_hash, file_size, width,"
+            "INSERT INTO photos (library_id, source_path, photo_key, file_size, width,"
             " height, image_format, modified_at) VALUES ('default', '/lib/new.jpg', 'new',"
             " 1, 1, 1, 'JPEG', '')"
         )
-        assert connection.execute(
-            "SELECT id FROM photos WHERE content_hash = 'new'"
-        ).fetchone() == (5,)
+        assert connection.execute("SELECT id FROM photos WHERE photo_key = 'new'").fetchone() == (
+            5,
+        )
     finally:
         connection.close()
 
@@ -308,7 +313,7 @@ def test_fresh_database_matches_migrated_database(
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 10
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 11
     finally:
         migrated.close()
         fresh.close()
@@ -336,7 +341,7 @@ def test_each_step_stamps_its_own_version(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.undo()
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
     finally:
         connection.close()
 
@@ -389,7 +394,7 @@ def test_existing_backup_is_never_overwritten(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
     finally:
         connection.close()
 
@@ -413,7 +418,7 @@ def test_in_memory_database_migrates_without_backup() -> None:
 
     migrate(connection)
 
-    assert get_schema_version(connection) == 10
+    assert get_schema_version(connection) == 11
     connection.close()
 
 
@@ -440,7 +445,7 @@ def test_startup_migrates_v6_file_to_latest(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert _snapshot(connection) == snapshot_before
         assert len(snapshot_before["history"]) == 6
         assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
@@ -516,7 +521,7 @@ def test_v7_step_rolls_back_on_failure(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.undo()
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert _default_libraries(connection) == [("default", "Default", "local", "ok", None)]
     finally:
         connection.close()
@@ -535,12 +540,11 @@ def test_v8_step_adds_change_detection_columns(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert _photo_columns(connection) >= _V8_COLUMNS
         assert (
             connection.execute(
-                "SELECT id, library_id, source_path, content_hash, available"
-                " FROM photos ORDER BY id"
+                "SELECT id, library_id, source_path, photo_key, available FROM photos ORDER BY id"
             ).fetchall()
             == photos_before
         )
@@ -564,7 +568,7 @@ def test_fresh_database_matches_database_migrated_from_v7(tmp_path: Path) -> Non
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 10
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 11
     finally:
         migrated.close()
         fresh.close()
@@ -613,7 +617,7 @@ def test_v9_step_swaps_the_history_index_and_keeps_history(tmp_path: Path) -> No
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         indexes = _history_indexes(connection)
         assert _V9_INDEX in indexes
         assert _V8_HISTORY_INDEX not in indexes
@@ -639,7 +643,7 @@ def test_selection_query_is_answered_from_the_v9_index(tmp_path: Path) -> None:
                 "EXPLAIN QUERY PLAN"
                 " SELECT photo_id, client_name, MAX(displayed_at) FROM photo_history"
                 " WHERE client_name = ?"
-                " AND photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)"
+                " AND photo_id IN (SELECT photo_key FROM photos WHERE library_id = ?)"
                 " GROUP BY photo_id",
                 ("kitchen", "default"),
             )
@@ -656,7 +660,7 @@ def test_fresh_database_matches_database_migrated_from_v8(tmp_path: Path) -> Non
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 10
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 11
     finally:
         migrated.close()
         fresh.close()
@@ -710,7 +714,7 @@ def test_v9_step_rolls_back_on_failure(tmp_path: Path) -> None:
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert _history_indexes(connection) >= {_V9_INDEX}
         assert _V8_HISTORY_INDEX not in _history_indexes(connection)
     finally:
@@ -725,7 +729,7 @@ def test_v10_step_adds_token_ciphertext_and_keeps_displays_as_not_stored(
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert _display_columns(connection)[-1] == "token_ciphertext"
         assert connection.execute(
             "SELECT display_id, library_id, token_sha256, token_ciphertext FROM displays"
@@ -741,7 +745,7 @@ def test_fresh_database_matches_database_migrated_from_v9(tmp_path: Path) -> Non
     fresh = initialize_database(tmp_path / "fresh.db")
     try:
         assert _shape(migrated) == _shape(fresh)
-        assert get_schema_version(migrated) == get_schema_version(fresh) == 10
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 11
     finally:
         migrated.close()
         fresh.close()
@@ -807,7 +811,227 @@ def test_v10_step_rolls_back_on_failure(
 
     connection = initialize_database(path)
     try:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
         assert "token_ciphertext" in _display_columns(connection)
     finally:
         connection.close()
+
+
+def _create_v10(path: Path) -> None:
+    """Create a v10 database with local, ck and ss photos, each with display history.
+
+    A v6 file (see _create: two attached local photos and one detached) migrated with only
+    the steps up to v10, plus a ck and an ss library holding one reference photo each.
+    """
+
+    _create(path, _V6_SCHEMA, 6)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.delitem(migrations._STEPS, 10)
+            migrate(connection)
+        assert get_schema_version(connection) == 10
+        for library_id, provider in (("smiths", "ck"), ("joneses", "ss")):
+            connection.execute(
+                "INSERT INTO libraries (id, name, provider) VALUES (?, ?, ?)",
+                (library_id, library_id.title(), provider),
+            )
+            photo_id = f"{provider}-{'b' * 64}"
+            connection.execute(
+                "INSERT INTO photos (library_id, source_path, content_hash, file_size, width,"
+                " height, image_format, modified_at, provider_asset_id, rendition_checksum)"
+                " VALUES (?, NULL, ?, 0, 4, 3, '', '2026-01-01T00:00:00', ?, 'sum')",
+                (library_id, photo_id, f"asset-{provider}"),
+            )
+            connection.execute(
+                "INSERT INTO photo_history (photo_id, client_name) VALUES (?, ?)",
+                (photo_id, f"{library_id}-kitchen"),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _v10_rows(connection: sqlite3.Connection, key_column: str) -> dict[str, list[Any]]:
+    return {
+        "photos": connection.execute(
+            f"SELECT id, library_id, source_path, {key_column}, available, provider_asset_id"  # noqa: S608 (test column name)
+            " FROM photos ORDER BY id"
+        ).fetchall(),
+        "history": connection.execute(
+            "SELECT id, photo_id, displayed_at, client_name FROM photo_history ORDER BY id"
+        ).fetchall(),
+        "sequence": connection.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'photos'"
+        ).fetchall(),
+    }
+
+
+def test_v11_step_keeps_every_photo_id_and_history_row(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v10(path)
+    before_connection = sqlite3.connect(path)
+    before = _v10_rows(before_connection, "content_hash")
+    before_connection.close()
+
+    connection = initialize_database(path)
+    try:
+        assert get_schema_version(connection) == 11
+        columns = _photo_columns(connection)
+        assert "photo_key" in columns
+        assert "content_hash" not in columns
+        after = _v10_rows(connection, "photo_key")
+        assert after == before
+        # Attached local, detached local, ck and ss rows all survive with their history.
+        kinds = {(row[1], row[2] is None, row[5] is not None) for row in after["photos"]}
+        assert kinds == {
+            ("default", False, False),
+            ("default", True, False),
+            ("smiths", True, True),
+            ("joneses", True, True),
+        }
+        assert {row[3][:3] for row in after["photos"] if row[5] is not None} == {"ck-", "ss-"}
+        assert len(after["history"]) == 8
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        connection.close()
+
+
+def test_v11_history_foreign_key_names_photo_key(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v10(path)
+
+    connection = initialize_database(path)
+    try:
+        foreign_keys = connection.execute("PRAGMA foreign_key_list(photo_history)").fetchall()
+        assert [(row[2], row[3], row[4], row[6]) for row in foreign_keys] == [
+            ("photos", "photo_id", "photo_key", "CASCADE")
+        ]
+        indexes = {str(row[1]) for row in connection.execute("PRAGMA index_list(photos)")}
+        assert "idx_photos_photo_key" in indexes
+        assert "idx_photos_content_hash" not in indexes
+
+        photo_id = f"ck-{'b' * 64}"
+        connection.execute("DELETE FROM photos WHERE photo_key = ?", (photo_id,))
+        assert connection.execute(
+            "SELECT COUNT(*) FROM photo_history WHERE photo_id = ?", (photo_id,)
+        ).fetchone() == (0,)
+    finally:
+        connection.close()
+
+
+def test_fresh_database_matches_database_migrated_from_v10(tmp_path: Path) -> None:
+    migrated_path = tmp_path / "migrated.db"
+    _create_v10(migrated_path)
+    migrated = initialize_database(migrated_path)
+    fresh = initialize_database(tmp_path / "fresh.db")
+    try:
+        assert _shape(migrated) == _shape(fresh)
+        assert get_schema_version(migrated) == get_schema_version(fresh) == 11
+    finally:
+        migrated.close()
+        fresh.close()
+
+
+def test_v10_backup_is_written_before_v11_step(tmp_path: Path) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v10(path)
+
+    initialize_database(path).close()
+
+    backup = sqlite3.connect(tmp_path / "frameflow.db.v10.bak")
+    try:
+        assert get_schema_version(backup) == 10
+        assert "content_hash" in _photo_columns(backup)
+        assert "photo_key" not in _photo_columns(backup)
+        assert backup.execute("SELECT COUNT(*) FROM photos").fetchone() == (5,)
+    finally:
+        backup.close()
+
+
+def _assert_still_v10_then_migrates(path: Path, connection: sqlite3.Connection) -> None:
+    connection.rollback()
+    assert get_schema_version(connection) == 10
+    assert "content_hash" in _photo_columns(connection)
+    indexes = {str(row[1]) for row in connection.execute("PRAGMA index_list(photos)")}
+    assert "idx_photos_content_hash" in indexes
+    assert "idx_photos_photo_key" not in indexes
+    connection.close()
+
+    migrated = initialize_database(path)
+    try:
+        assert get_schema_version(migrated) == 11
+        assert "photo_key" in _photo_columns(migrated)
+    finally:
+        migrated.close()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "parameters"),
+    [
+        pytest.param("ALTER TABLE photos RENAME COLUMN", None, id="rename-fails"),
+        pytest.param("CREATE INDEX IF NOT EXISTS idx_photos_photo_key", None, id="index-fails"),
+        pytest.param("INSERT OR REPLACE INTO schema_version", (11,), id="stamp-fails"),
+    ],
+)
+def test_v11_step_rolls_back_on_failure(
+    tmp_path: Path, prefix: str, parameters: tuple[int] | None
+) -> None:
+    """The rename, the index and the v11 stamp commit together or not at all."""
+
+    path = tmp_path / "frameflow.db"
+    _create_v10(path)
+
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    with pytest.raises(sqlite3.OperationalError, match="step failed"):
+        migrate(cast(sqlite3.Connection, _FailingSql(connection, prefix, parameters)))
+    _assert_still_v10_then_migrates(path, connection)
+
+
+class _StubPragma:
+    """A connection that answers one PRAGMA with fixed rows, as if the rename went wrong."""
+
+    def __init__(self, connection: sqlite3.Connection, pragma: str, rows_sql: str) -> None:
+        self._connection = connection
+        self._pragma = pragma
+        self._rows_sql = rows_sql
+
+    def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+        if sql == self._pragma:
+            return self._connection.execute(self._rows_sql)
+        return self._connection.execute(sql, parameters)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._connection, name)
+
+
+@pytest.mark.parametrize(
+    ("pragma", "rows_sql", "message"),
+    [
+        pytest.param(
+            "PRAGMA foreign_key_list(photo_history)",
+            "SELECT 0, 0, 'photos', 'photo_id', 'content_hash', 'NO ACTION', 'CASCADE', 'NONE'",
+            "did not follow the rename",
+            id="foreign-key-not-renamed",
+        ),
+        pytest.param(
+            "PRAGMA foreign_key_check",
+            "SELECT 'photo_history', 1, 'photos', 0",
+            "foreign_key_check failed",
+            id="foreign-key-violation",
+        ),
+    ],
+)
+def test_v11_step_aborts_when_the_foreign_key_check_fails(
+    tmp_path: Path, pragma: str, rows_sql: str, message: str
+) -> None:
+    path = tmp_path / "frameflow.db"
+    _create_v10(path)
+
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    with pytest.raises(MigrationError, match=message):
+        migrate(cast(sqlite3.Connection, _StubPragma(connection, pragma, rows_sql)))
+    _assert_still_v10_then_migrates(path, connection)

@@ -398,13 +398,13 @@ FrameFlow uses SQLite. The database file location is set by `FRAMEFLOW_DATABASE_
 The database is initialized automatically on startup — schema and migrations are applied before
 the first request is served. Manual setup is not required.
 
-**Current schema version:** 6
+**Current schema version:** 11
 
 **Tables:**
 
 | Table | Purpose |
 |---|---|
-| `photos` | One row per known photo, identified by its content hash. `available=1` means the file was present in the last sync. `source_path` is empty (`NULL`) for a detached photo: one whose path now holds different content, kept for its display history (ADR-0012). |
+| `photos` | One row per known photo, identified by `photo_key`: the file's content hash for a local photo, the provider-scoped ID for a reference photo (ADR-0013; named `content_hash` before v11). `available=1` means the file was present in the last sync. `source_path` is empty (`NULL`) for a detached photo: one whose path now holds different content, kept for its display history (ADR-0012). |
 | `photo_history` | One row per display event, keyed by photo id and client name. |
 | `schema_version` | Single-row version tracker for migration management. |
 
@@ -417,9 +417,10 @@ original photo files live in the library directory you control.
 ### Migrations and rollback
 
 Migrations run automatically at startup and are forward-only. Before the first migration step
-runs, FrameFlow copies the database to `<database>.v<old version>.bak` next to it (for a v5
-database, `data/frameflow.db.v5.bak`) and logs
-`Backed up schema v5 database before migrating: <path>`. An existing backup file is never
+runs, FrameFlow copies the database to `<database>.v<old version>.bak` next to it (for a v10
+database, `data/frameflow.db.v10.bak`) and logs
+`Backed up schema v10 database before migrating: <path>`, then
+`Migrated database schema to v11` for each step. An existing backup file is never
 overwritten, and no backup is written when no migration runs. Delete the backup yourself once
 you no longer need to roll back.
 
@@ -438,8 +439,8 @@ To roll back after an upgrade:
 2. Replace the database with the backup, keeping the upgraded file in case you need it:
 
    ```bash
-   mv data/frameflow.db data/frameflow.db.v6
-   cp data/frameflow.db.v5.bak data/frameflow.db
+   mv data/frameflow.db data/frameflow.db.v11
+   cp data/frameflow.db.v10.bak data/frameflow.db
    ```
 
 3. Start the previous image or release.

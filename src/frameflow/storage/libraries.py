@@ -401,7 +401,7 @@ class LibraryRepository:
             history = self._connection.execute(
                 """
                 DELETE FROM photo_history
-                WHERE photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+                WHERE photo_id IN (SELECT photo_key FROM photos WHERE library_id = ?)
                 """,
                 (library_id,),
             ).rowcount
@@ -445,7 +445,7 @@ class LibraryRepository:
             history = self._connection.execute(
                 """
                 DELETE FROM photo_history
-                WHERE photo_id IN (SELECT content_hash FROM photos WHERE library_id = ?)
+                WHERE photo_id IN (SELECT photo_key FROM photos WHERE library_id = ?)
                 """,
                 (library_id,),
             ).rowcount

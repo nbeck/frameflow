@@ -854,7 +854,7 @@ def seed_photos(world: World, slug: str, count: int = 2) -> list[str]:
     for index, photo_id in enumerate(ids):
         world.connection.execute(
             "INSERT INTO photos (library_id, source_path, file_size, width, height,"
-            " image_format, modified_at, content_hash, available, provider_asset_id)"
+            " image_format, modified_at, photo_key, available, provider_asset_id)"
             " VALUES (?, NULL, 0, 0, 0, '', '', ?, 1, ?)",
             (slug, photo_id, f"asset-{slug}-{index}"),
         )
@@ -879,7 +879,7 @@ def counts(world: World, slug: str) -> tuple[int, int]:
     ).fetchone()[0]
     history = world.connection.execute(
         "SELECT COUNT(*) FROM photo_history WHERE photo_id IN"
-        " (SELECT content_hash FROM photos WHERE library_id = ?)",
+        " (SELECT photo_key FROM photos WHERE library_id = ?)",
         (slug,),
     ).fetchone()[0]
     return photos, history
@@ -938,7 +938,7 @@ def test_purge_leaves_another_reference_library_and_default_untouched(world: Wor
     seed_photos(world, "b")
     world.connection.execute(
         "INSERT INTO photos (library_id, source_path, file_size, width, height,"
-        " image_format, modified_at, content_hash, available) VALUES"
+        " image_format, modified_at, photo_key, available) VALUES"
         " ('default', '/synthetic/one.jpg', 0, 0, 0, '', '', 'hash-default', 1)"
     )
     world.connection.commit()

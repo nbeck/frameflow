@@ -20,7 +20,7 @@ from frameflow.domain import (
 _PHOTO_COLUMNS = """
     library_id,
     source_path,
-    content_hash,
+    photo_key,
     file_size,
     width,
     height,
@@ -151,9 +151,9 @@ class PhotoRepository:
             self._connection.execute(
                 """
                 DELETE FROM photos
-                WHERE source_path = ? AND content_hash <> ?
+                WHERE source_path = ? AND photo_key <> ?
                 AND NOT EXISTS (
-                    SELECT 1 FROM photo_history WHERE photo_id = photos.content_hash
+                    SELECT 1 FROM photo_history WHERE photo_id = photos.photo_key
                 )
                 """,
                 path_held_by_other_content,
@@ -162,7 +162,7 @@ class PhotoRepository:
                 """
                 UPDATE photos
                 SET source_path = NULL, available = 0, updated_at = CURRENT_TIMESTAMP
-                WHERE source_path = ? AND content_hash <> ?
+                WHERE source_path = ? AND photo_key <> ?
                 """,
                 path_held_by_other_content,
             )
@@ -179,7 +179,7 @@ class PhotoRepository:
                     modified_at = ?,
                     available = 1,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE content_hash = ?
+                WHERE photo_key = ?
                 """,
                 values,
             )
@@ -194,7 +194,7 @@ class PhotoRepository:
                         height,
                         image_format,
                         modified_at,
-                        content_hash,
+                        photo_key,
                         available
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
@@ -213,15 +213,15 @@ class PhotoRepository:
         rows = self._connection.execute(
             """
             SELECT
-                content_hash,
+                photo_key,
                 provider_asset_id,
                 available,
                 rendition_checksum,
                 change_tag,
-                EXISTS (SELECT 1 FROM photo_history WHERE photo_id = photos.content_hash)
+                EXISTS (SELECT 1 FROM photo_history WHERE photo_id = photos.photo_key)
             FROM photos
             WHERE library_id = ? AND provider_asset_id IS NOT NULL
-            ORDER BY content_hash
+            ORDER BY photo_key
             """,
             (library_id,),
         ).fetchall()
@@ -297,7 +297,7 @@ class PhotoRepository:
                         INSERT INTO photos (
                             library_id,
                             source_path,
-                            content_hash,
+                            photo_key,
                             file_size,
                             width,
                             height,
@@ -349,7 +349,7 @@ class PhotoRepository:
                         change_tag = ?,
                         available = 1,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE content_hash = ?
+                    WHERE photo_key = ?
                       AND (
                         available = 0
                         OR file_size IS NOT ?
@@ -381,12 +381,12 @@ class PhotoRepository:
                 if row.has_history:
                     connection.execute(
                         "UPDATE photos SET available = 0, updated_at = CURRENT_TIMESTAMP"
-                        " WHERE content_hash = ?",
+                        " WHERE photo_key = ?",
                         (row.photo_id,),
                     )
                     removed_kept += 1
                 else:
-                    connection.execute("DELETE FROM photos WHERE content_hash = ?", (row.photo_id,))
+                    connection.execute("DELETE FROM photos WHERE photo_key = ?", (row.photo_id,))
                     removed_deleted += 1
                 stale.append(row.photo_id)
 
@@ -419,13 +419,13 @@ class PhotoRepository:
         )
 
     def get_by_id(self, library_id: str, photo_id: str) -> Photo | None:
-        """Return a photo in a library by its canonical domain ID (stored as content_hash).
+        """Return a photo in a library by its canonical domain ID (stored as photo_key).
 
         Uses the same read rule as list_all, so a detached or unavailable photo is not
         returned.
         """
 
-        query = f"SELECT {_PHOTO_COLUMNS} FROM photos WHERE {_READ_RULE} AND content_hash = ?"  # noqa: S608 (constant SQL)
+        query = f"SELECT {_PHOTO_COLUMNS} FROM photos WHERE {_READ_RULE} AND photo_key = ?"  # noqa: S608 (constant SQL)
         row = self._connection.execute(query, (library_id, photo_id)).fetchone()
 
         return None if row is None else _row_to_photo(row)
@@ -510,14 +510,14 @@ def _format_datetime(value: datetime | None) -> str | None:
 def _row_to_photo(row: sqlite3.Row | tuple[object, ...]) -> Photo:
     """Map a row selected with _PHOTO_COLUMNS to a Photo."""
 
-    content_hash = str(row[2])
+    photo_key = str(row[2])
     modified_at_value = str(row[7])
     provider_asset_id = row[8]
     source: PhotoSource
     if provider_asset_id is not None:
-        provider, _ = split_photo_id(content_hash)
+        provider, _ = split_photo_id(photo_key)
         if provider is None:
-            raise ValueError(f"Reference photo ID has no provider prefix: {content_hash}")
+            raise ValueError(f"Reference photo ID has no provider prefix: {photo_key}")
         checksum = row[9]
         source = ReferenceSource(
             provider=provider,
@@ -528,10 +528,10 @@ def _row_to_photo(row: sqlite3.Row | tuple[object, ...]) -> Photo:
         source = LocalSource(Path(str(row[1])))
 
     return Photo(
-        id=content_hash,
+        id=photo_key,
         library_id=str(row[0]),
         source=source,
-        content_hash=content_hash,
+        content_hash=photo_key,
         file_size=int(str(row[3])),
         width=int(str(row[4])),
         height=int(str(row[5])),

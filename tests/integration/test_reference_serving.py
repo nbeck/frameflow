@@ -121,7 +121,7 @@ class World:
         photo_id = reference_photo_id("ck", "family", asset_id)
         self.connection.execute(
             "INSERT INTO photos (library_id, source_path, file_size, width, height,"
-            " image_format, modified_at, content_hash, available, provider_asset_id)"
+            " image_format, modified_at, photo_key, available, provider_asset_id)"
             " VALUES ('family', NULL, 0, 0, 0, '', '', ?, 1, ?)",
             (photo_id, asset_id),
         )

@@ -106,7 +106,7 @@ def test_add_rejects_unknown_provider(connection: sqlite3.Connection) -> None:
 def _photo(connection: sqlite3.Connection, library_id: str, content_hash: str) -> None:
     connection.execute(
         """
-        INSERT INTO photos (library_id, source_path, content_hash, file_size, width, height,
+        INSERT INTO photos (library_id, source_path, photo_key, file_size, width, height,
                             image_format, modified_at, provider_asset_id)
         VALUES (?, NULL, ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?)
         """,

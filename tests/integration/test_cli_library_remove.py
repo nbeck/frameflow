@@ -40,7 +40,7 @@ def _seed(db: Path, library_id: str, prefix: str) -> None:
     for n in range(2):
         content_hash = f"{prefix}{n}"
         connection.execute(
-            "INSERT INTO photos (library_id, source_path, content_hash, file_size, width,"
+            "INSERT INTO photos (library_id, source_path, photo_key, file_size, width,"
             " height, image_format, modified_at, provider_asset_id)"
             " VALUES (?, NULL, ?, 1, 1, 1, 'JPEG', '2026-12-06T00:00:00', ?)",
             (library_id, content_hash, content_hash),
@@ -65,7 +65,7 @@ def _counts(db: Path, library_id: str) -> tuple[int, int, int, int]:
         ).fetchone()[0]
         history = connection.execute(
             "SELECT COUNT(*) FROM photo_history WHERE photo_id IN"
-            " (SELECT content_hash FROM photos WHERE library_id = ?)",
+            " (SELECT photo_key FROM photos WHERE library_id = ?)",
             (library_id,),
         ).fetchone()[0]
         displays = connection.execute(

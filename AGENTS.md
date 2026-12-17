@@ -138,7 +138,7 @@ Architectural decisions are recorded in `adr/`. Write an ADR before implementing
 
 Treat these as settled unless explicitly told otherwise:
 
-- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id == content_hash`.
+- `Photo.id` is the canonical domain identifier. For the current filesystem implementation, `Photo.id` is the file's content hash, stored in `photos.photo_key` (named `content_hash` before schema v11).
 - SQLite `photos.id` is an internal surrogate key only.
 - `source_path` is the synchronization/upsert key.
 - API routes remain thin.

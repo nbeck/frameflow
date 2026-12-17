@@ -117,7 +117,7 @@ def test_a_photo_made_unavailable_inside_the_window_is_not_repeated(
     _add_photos(database, tmp_path, "hash-a", "hash-b")
     service = _service(database, tmp_path, DisplayRepeatWindow(10, Clock()))
     first = _photo_id(service)
-    database.execute("UPDATE photos SET available = 0 WHERE content_hash = ?", (first,))
+    database.execute("UPDATE photos SET available = 0 WHERE photo_key = ?", (first,))
     database.commit()
 
     second = _photo_id(service)
