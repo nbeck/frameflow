@@ -5,16 +5,22 @@ import io
 import json
 import socket
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from PIL import Image
 
 from frameflow.api.app import app
 from frameflow.api.dependencies import (
+    get_access_key_set,
+    get_admin_page_settings,
     get_auth_config,
     get_database_connection,
     get_display_repository,
@@ -24,6 +30,7 @@ from frameflow.api.dependencies import (
 from frameflow.config.defaults import DEFAULT_DATABASE_PATH
 from frameflow.metadata import register_image_formats
 from frameflow.providers.cloudkit import HttpRequest, HttpResponse, UrllibTransport
+from frameflow.security.access_jwt import AccessKeySet
 from frameflow.storage import DisplayRepository, LibraryRepository, initialize_database
 
 HeicFactory = Callable[[Path, tuple[int, int]], Path]
@@ -106,11 +113,20 @@ def _auth_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
     for name in ("FRAMEFLOW_ADMIN_TOKEN", "FRAMEFLOW_DISPLAY_TOKENS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FRAMEFLOW_AUTH_DISABLED", "true")
-    get_settings.cache_clear()
-    get_auth_config.cache_clear()
+    # The admin page (ADR-0015) is off unless a test turns it on. Empty beats any .env value.
+    for name in ADMIN_PAGE_ENV:
+        monkeypatch.setenv(name, "")
+    _clear_setting_caches()
     yield
-    get_settings.cache_clear()
-    get_auth_config.cache_clear()
+    _clear_setting_caches()
+
+
+ADMIN_PAGE_ENV = ("FRAMEFLOW_ACCESS_TEAM_DOMAIN", "FRAMEFLOW_ACCESS_AUD", "FRAMEFLOW_ADMIN_EMAILS")
+
+
+def _clear_setting_caches() -> None:
+    for cached in (get_settings, get_auth_config, get_admin_page_settings, get_access_key_set):
+        cached.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -331,3 +347,76 @@ def sharedstreams_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make any real network use fail loudly, as cloudkit_no_network does."""
 
     _block_network(monkeypatch)
+
+
+# --- Admin page (ADR-0015) --------------------------------------------------------------
+
+ADMIN_TEAM = "https://example-team.cloudflareaccess.com"
+ADMIN_AUD = "aud-tag-" + "0" * 56
+ADMIN_EMAIL = "operator@example.com"
+ADMIN_KID = "test-kid-1"
+
+
+class AdminPage:
+    """The admin page turned on with synthetic settings and a local RSA signing key.
+
+    Keys come from a fake fetch, never from Cloudflare. fetches counts certs fetches.
+    """
+
+    def __init__(self) -> None:
+        self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.kids: dict[str, Any] = {ADMIN_KID: self.private_key}
+        self.fetches = 0
+        self.fail_fetch = False
+        self.now = 0.0
+
+    def fetch(self, _url: str) -> bytes:
+        self.fetches += 1
+        if self.fail_fetch:
+            raise TimeoutError("synthetic timeout")
+        keys = []
+        for kid, private in self.kids.items():
+            jwk = RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
+            keys.append({**jwk, "kid": kid, "alg": "RS256", "use": "sig"})
+        return json.dumps({"keys": keys}).encode()
+
+    def claims(self, **overrides: Any) -> dict[str, Any]:
+        now = int(time.time())
+        claims: dict[str, Any] = {
+            "iss": ADMIN_TEAM,
+            "aud": [ADMIN_AUD],
+            "sub": "subject-1234",
+            "email": ADMIN_EMAIL,
+            "iat": now,
+            "nbf": now,
+            "exp": now + 600,
+        }
+        claims.update(overrides)
+        return {key: value for key, value in claims.items() if value is not None}
+
+    def token(self, kid: str = ADMIN_KID, key: Any = None, **overrides: Any) -> str:
+        return jwt.encode(
+            self.claims(**overrides),
+            key if key is not None else self.kids.get(kid, self.private_key),
+            algorithm="RS256",
+            headers={"kid": kid},
+        )
+
+    def headers(self, **overrides: Any) -> dict[str, str]:
+        return {"Cf-Access-Jwt-Assertion": self.token(**overrides)}
+
+
+@pytest.fixture
+def admin_page(monkeypatch: pytest.MonkeyPatch) -> Iterator[AdminPage]:
+    """Turn /admin on: the three settings, cleared caches and a fake key fetch."""
+
+    page = AdminPage()
+    monkeypatch.setenv("FRAMEFLOW_ACCESS_TEAM_DOMAIN", ADMIN_TEAM)
+    monkeypatch.setenv("FRAMEFLOW_ACCESS_AUD", ADMIN_AUD)
+    monkeypatch.setenv("FRAMEFLOW_ADMIN_EMAILS", f"{ADMIN_EMAIL}, second@example.com")
+    _clear_setting_caches()
+    keys = AccessKeySet(f"{ADMIN_TEAM}/cdn-cgi/access/certs", fetch=page.fetch)
+    app.dependency_overrides[get_access_key_set] = lambda: keys
+    yield page
+    app.dependency_overrides.pop(get_access_key_set, None)
+    _clear_setting_caches()

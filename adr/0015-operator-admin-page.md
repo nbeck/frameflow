@@ -98,6 +98,10 @@ The admin bearer token from ADR-0011 is unchanged. It keeps working for API rout
 as before. A malformed value (for example, an HTTP team domain) fails startup with a
 `ConfigurationError` that names the setting.
 
+- Amended 2026-12-16 in AD1 (#182): a missing or malformed setting turns `/admin` off
+  (`404`), and startup logs one line naming the setting, never its value: INFO when it is
+  missing, WARNING when it is malformed. Startup never fails because of these settings.
+
 ### Sessions and CSRF
 
 - FrameFlow keeps no session. Access owns the login session. FrameFlow re-verifies the JWT
@@ -108,8 +112,8 @@ as before. A malformed value (for example, an HTTP team domain) fails startup wi
 
 ### Response rules for `/admin`
 
-- `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; form-action 'self'`.
-  No inline script or style.
+- `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`.
+  No inline script or style. (`base-uri 'none'` amended 2026-12-16 in AD1, #182.)
 - `X-Frame-Options: DENY`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
   `X-Content-Type-Options: nosniff`.
 - HTML is rendered on the server from templates with autoescaping. No front-end framework

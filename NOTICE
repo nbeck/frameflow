@@ -1,2 +1,9 @@
 FrameFlow
 Copyright 2026 FrameFlow Contributors
+
+This product includes the following fonts, each under the SIL Open Font License 1.1.
+License texts and sources are in src/frameflow/api/admin/static/fonts/.
+
+- Figtree (figtree-OFL.txt)
+- Charis SIL (charis-OFL.txt)
+- Nunito (nunito-OFL.txt)

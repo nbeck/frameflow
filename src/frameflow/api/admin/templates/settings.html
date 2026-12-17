@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<p class="lede">Read-only. Change a setting in frameflow.env and restart FrameFlow. Secrets show only whether they are set. How often the photo changes is set in DAKboard.</p>
+{% for group in groups %}
+<section class="card">
+  <h2>{{ group.title }}</h2>
+  <table>
+    <thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
+    <tbody>
+      {% for row in group.rows %}
+      <tr>
+        <td><span class="label">{{ row.label }}</span><code class="env">{{ row.env }}</code></td>
+        <td class="value">{{ row.value }}</td>
+        <td><span class="chip">{{ row.source }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% endblock %}
