@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
-from frameflow.cli.main import run
+from frameflow.cli.main import EXIT_CONFIG, run
+from frameflow.security.link_crypto import cipher_from_key, display_blob_version
 from frameflow.storage import DisplayRepository, initialize_database, open_existing
 
 pytestmark = pytest.mark.unit
@@ -104,6 +106,17 @@ def _rows(env: Env) -> list[tuple[str, str, str]]:
         connection.close()
 
 
+def _ciphertext(env: Env, display_id: str = "smiths-kitchen") -> str | None:
+    connection = open_existing(env.db)
+    try:
+        row = connection.execute(
+            "SELECT token_ciphertext FROM displays WHERE display_id = ?", (display_id,)
+        ).fetchone()
+        return None if row is None else row[0]
+    finally:
+        connection.close()
+
+
 def _add(cli: Cli, display_id: str = "smiths-kitchen", library: str = "smiths") -> Result:
     return cli("display", "add", display_id, "--library", library)
 
@@ -111,10 +124,10 @@ def _add(cli: Cli, display_id: str = "smiths-kitchen", library: str = "smiths") 
 # add
 
 
-def test_add_prints_the_token_once_and_stores_only_its_hash(
+def test_add_prints_the_token_once_and_stores_its_hash_and_ciphertext(
     cli: Cli, env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """R10 and B5."""
+    """R10 and B5; AD2a: the token is stored encrypted, never in plaintext."""
 
     caplog.set_level(logging.DEBUG)
 
@@ -126,6 +139,7 @@ def test_add_prints_the_token_once_and_stores_only_its_hash(
         "added display smiths-kitchen for library smiths",
         f"token (shown once; store it now): {GENERATED}",
         "display URL: https://<your-host>/displays/smiths-kitchen/photo.jpg?token=<token above>",
+        "The URL is also stored encrypted; Show URL on /admin displays it again.",
     ]
     assert result.out.count(GENERATED) == 1
     assert env.token_calls == [32]
@@ -134,6 +148,49 @@ def test_add_prints_the_token_once_and_stores_only_its_hash(
     assert GENERATED.encode() not in raw
     assert GENERATED_HEX.encode() in raw
     assert GENERATED not in caplog.text
+    blob = _ciphertext(env)
+    assert blob is not None
+    assert blob.encode() in raw
+    cipher = cipher_from_key(SecretStr(KEY_B64))
+    assert cipher.decrypt_display_token("smiths-kitchen", blob) == GENERATED
+    assert blob not in result.text
+    assert blob not in caplog.text
+
+
+def test_add_without_the_link_key_is_a_config_error_before_any_token(
+    cli: Cli, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q3: no key, no token, no row."""
+
+    monkeypatch.delenv("FRAMEFLOW_LINK_KEY")
+
+    result = _add(cli)
+
+    assert result.code == EXIT_CONFIG == 3
+    assert result.out == ""
+    assert result.err == "error: FRAMEFLOW_LINK_KEY is required to store the display URL\n"
+    assert env.token_calls == []
+    assert _rows(env) == []
+
+
+def test_add_writes_at_the_key_version_the_stored_blobs_carry(cli: Cli, env: Env) -> None:
+    """After a rotation to v2, a new display URL is a v2 blob, so the next rotation works."""
+
+    v2 = cipher_from_key(SecretStr(KEY_B64), 2)
+    connection = open_existing(env.db)
+    connection.execute(
+        "UPDATE libraries SET link_token_enc = ? WHERE id = 'jones'",
+        (v2.encrypt("jones", "LINKSYNTH" + "l" * 10),),
+    )
+    connection.commit()
+    connection.close()
+
+    assert _add(cli).code == 0
+
+    blob = _ciphertext(env)
+    assert blob is not None
+    assert display_blob_version("smiths-kitchen", blob) == 2
+    assert v2.decrypt_display_token("smiths-kitchen", blob) == GENERATED
 
 
 @pytest.mark.parametrize(
@@ -254,20 +311,27 @@ def test_add_a_second_display_for_the_same_library(
 # list
 
 
-def test_list_shows_id_library_and_created_only(cli: Cli, env: Env) -> None:
-    """Q4b: never the token or its hash."""
+def test_list_shows_id_library_url_and_created_only(cli: Cli, env: Env) -> None:
+    """Q4b: never the token, its hash or its ciphertext. URL says whether it is stored."""
 
+    connection = open_existing(env.db)
+    DisplayRepository(connection).add("existing", "jones", "0" * 64)  # added before v10
+    connection.close()
     assert _add(cli).code == 0
+    blob = _ciphertext(env)
+    assert blob is not None
 
     result = cli("display", "list")
 
     assert result.code == 0
     lines = result.out.splitlines()
-    assert lines[0].split() == ["ID", "LIBRARY", "CREATED"]
-    assert lines[1].split()[:2] == ["smiths-kitchen", "smiths"]
-    assert len(lines) == 2
+    assert lines[0].split() == ["ID", "LIBRARY", "URL", "CREATED"]
+    assert lines[1].split()[:4] == ["existing", "jones", "not", "stored"]
+    assert lines[2].split()[:3] == ["smiths-kitchen", "smiths", "stored"]
+    assert len(lines) == 3
     assert GENERATED not in result.text
     assert GENERATED_HEX not in result.text
+    assert blob not in result.text
     assert ENV_TOKEN not in result.text
 
 
@@ -275,7 +339,7 @@ def test_list_with_no_displays_prints_the_header(cli: Cli) -> None:
     result = cli("display", "list")
 
     assert result.code == 0
-    assert result.out.split() == ["ID", "LIBRARY", "CREATED"]
+    assert result.out.split() == ["ID", "LIBRARY", "URL", "CREATED"]
 
 
 # remove

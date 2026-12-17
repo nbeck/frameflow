@@ -21,12 +21,14 @@ real values only in Cloudflare, `~/.cloudflared/frameflow.yml` and `frameflow.en
 In the Cloudflare dashboard, open **Zero Trust** and create an organization on the Free plan.
 Choose a team name. Your team domain is then `https://<team>.cloudflareaccess.com`.
 
-Under **Settings → Authentication**, add the **One-time PIN** login method (a code sent by
-email).
+Under **Zero Trust → Integrations → Identity providers**, check that a login method is
+available. The built-in Cloudflare identity provider works as it is. The **One-time PIN**
+method (a code sent by email) is optional.
 
 ## 2. Access application
 
-Create an application of type **Self-hosted**:
+Under **Zero Trust → Access controls → Applications**, add an application of type
+**Self-hosted and private**:
 
 - **Domain:** `<host>`, **path:** `admin`. Access covers `/admin` and everything under it.
 - **Policy:** action **Allow**, Include → **Emails** → `<you@example.com>`.
@@ -123,8 +125,8 @@ never stops FrameFlow, so the displays keep working.
     curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/admin
     ```
 
-3. In a browser, open `https://<host>/admin`, enter the one-time PIN, and check that the
-   Overview page appears.
+3. In a browser, open `https://<host>/admin`, sign in, and check that the Overview page
+   appears.
 4. Run the `/health` and `/displays/<id>/photo` checks from the
    [Deployment Guide](deploy-guide.md). Both must still pass.
 

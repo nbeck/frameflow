@@ -2,7 +2,9 @@
 
 A stored blob is standard base64 of: key version (1 byte) || nonce (12 bytes) || ciphertext
 and tag. The library ID is the associated data, so a blob copied to another library does not
-decrypt. Nothing here ever puts a key, token or blob in an error message.
+decrypt. Table display tokens use the same key and layout with `display:<display_id>` as the
+associated data (ADR-0015); a library ID cannot hold ':', so the two never share it. Nothing
+here ever puts a key, token or blob in an error message.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+from collections.abc import Callable
 from typing import NoReturn
 
 from cryptography.exceptions import InvalidTag
@@ -17,6 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import SecretStr
 
 from frameflow.config.exceptions import ConfigurationError
+from frameflow.config.loader import DISPLAY_ID_PATTERN
 from frameflow.domain.models import is_valid_library_id
 
 KEY_VERSION = 1
@@ -50,15 +54,32 @@ class LinkDecryptError(LinkCryptoError):
         self.library_id = library_id
 
 
-class UnknownKeyVersionError(LinkCryptoError):
-    """A stored link names a key version this FrameFlow does not have."""
+class DisplayTokenDecryptError(LinkCryptoError):
+    """A stored display URL did not decrypt: wrong key, moved blob or corrupted data."""
 
-    def __init__(self, library_id: str, version: int) -> None:
+    def __init__(self, display_id: str) -> None:
         super().__init__(
-            f"stored link for library '{library_id}' uses key version {version}, "
-            "which this FrameFlow does not have"
+            f"stored URL for display '{display_id}' could not be decrypted "
+            "(wrong FRAMEFLOW_LINK_KEY, or the data was moved or corrupted)"
+        )
+        self.display_id = display_id
+
+
+class UnknownKeyVersionError(LinkCryptoError):
+    """A stored link (or display URL) names a key version this FrameFlow does not have.
+
+    For a display blob, library_id is empty and display_id names the display.
+    """
+
+    def __init__(self, library_id: str, version: int, *, display_id: str = "") -> None:
+        subject = (
+            f"URL for display '{display_id}'" if display_id else f"link for library '{library_id}'"
+        )
+        super().__init__(
+            f"stored {subject} uses key version {version}, which this FrameFlow does not have"
         )
         self.library_id = library_id
+        self.display_id = display_id
         self.version = version
 
 
@@ -102,12 +123,7 @@ class LinkCipher:
     def encrypt(self, library_id: str, token: str) -> str:
         """Return the base64 blob for token, bound to library_id."""
 
-        aad = _aad(library_id)
-        if not token:
-            raise ValueError("token must not be empty")
-        nonce = os.urandom(NONCE_BYTES)
-        sealed = self._aead.encrypt(nonce, token.encode("utf-8"), aad)
-        return base64.b64encode(bytes([self._version]) + nonce + sealed).decode("ascii")
+        return self._seal(_aad(library_id), token)
 
     def decrypt(self, library_id: str, blob: str) -> str:
         """Return the token stored in blob for library_id.
@@ -115,20 +131,55 @@ class LinkCipher:
         Raises LinkDecryptError or UnknownKeyVersionError, with no secret in the message.
         """
 
-        aad = _aad(library_id)
-        try:
-            raw = base64.b64decode(blob, validate=True)
-        except (binascii.Error, ValueError):
-            raise LinkDecryptError(library_id) from None
-        if len(raw) < _MIN_BLOB_BYTES:
-            raise LinkDecryptError(library_id)
+        return self._open(
+            _aad(library_id),
+            blob,
+            lambda: LinkDecryptError(library_id),
+            lambda version: UnknownKeyVersionError(library_id, version),
+        )
+
+    def encrypt_display_token(self, display_id: str, token: str) -> str:
+        """Return the base64 blob for a display token, bound to display_id (ADR-0015)."""
+
+        return self._seal(_display_aad(display_id), token)
+
+    def decrypt_display_token(self, display_id: str, blob: str) -> str:
+        """Return the display token stored in blob for display_id.
+
+        Raises DisplayTokenDecryptError or UnknownKeyVersionError, with no secret in the message.
+        """
+
+        return self._open(
+            _display_aad(display_id),
+            blob,
+            lambda: DisplayTokenDecryptError(display_id),
+            lambda version: UnknownKeyVersionError("", version, display_id=display_id),
+        )
+
+    def _seal(self, aad: bytes, token: str) -> str:
+        if not token:
+            raise ValueError("token must not be empty")
+        nonce = os.urandom(NONCE_BYTES)
+        sealed = self._aead.encrypt(nonce, token.encode("utf-8"), aad)
+        return base64.b64encode(bytes([self._version]) + nonce + sealed).decode("ascii")
+
+    def _open(
+        self,
+        aad: bytes,
+        blob: str,
+        bad_blob: Callable[[], LinkCryptoError],
+        bad_version: Callable[[int], LinkCryptoError],
+    ) -> str:
+        raw = _decode_blob(blob)
+        if raw is None:
+            raise bad_blob()
         if raw[0] != self._version and not self._lenient:
-            raise UnknownKeyVersionError(library_id, raw[0])
+            raise bad_version(raw[0])
         nonce, sealed = raw[1 : 1 + NONCE_BYTES], raw[1 + NONCE_BYTES :]
         try:
             return self._aead.decrypt(nonce, sealed, aad).decode("utf-8")
         except (InvalidTag, UnicodeDecodeError, ValueError):
-            raise LinkDecryptError(library_id) from None
+            raise bad_blob() from None
 
     def __repr__(self) -> str:
         return f"LinkCipher(version={self._version})"
@@ -167,6 +218,18 @@ class KeyRing:
             raise UnknownKeyVersionError(library_id, version)
         return cipher.decrypt(library_id, blob)
 
+    def encrypt_display_token(self, display_id: str, token: str) -> str:
+        return self._ciphers[self.newest].encrypt_display_token(display_id, token)
+
+    def decrypt_display_token(self, display_id: str, blob: str) -> str:
+        """Decrypt a display blob under the version it names. Raises the LinkCipher errors."""
+
+        version = display_blob_version(display_id, blob)
+        cipher = self._ciphers.get(version)
+        if cipher is None:
+            raise UnknownKeyVersionError("", version, display_id=display_id)
+        return cipher.decrypt_display_token(display_id, blob)
+
     def __repr__(self) -> str:
         return f"KeyRing(versions={sorted(self._ciphers)})"
 
@@ -177,12 +240,21 @@ class KeyRing:
 def blob_version(library_id: str, blob: str) -> int:
     """Return the key version a stored blob names. Raises LinkDecryptError if it is malformed."""
 
-    try:
-        raw = base64.b64decode(blob, validate=True)
-    except (binascii.Error, ValueError):
-        raise LinkDecryptError(library_id) from None
-    if len(raw) < _MIN_BLOB_BYTES:
+    raw = _decode_blob(blob)
+    if raw is None:
         raise LinkDecryptError(library_id)
+    return raw[0]
+
+
+def display_blob_version(display_id: str, blob: str) -> int:
+    """Return the key version a stored display blob names.
+
+    Raises DisplayTokenDecryptError if it is malformed.
+    """
+
+    raw = _decode_blob(blob)
+    if raw is None:
+        raise DisplayTokenDecryptError(display_id)
     return raw[0]
 
 
@@ -199,7 +271,23 @@ def cipher_from_key(secret: SecretStr, version: int | None = None) -> LinkCipher
     return LinkCipher(key, version)
 
 
+def _decode_blob(blob: str) -> bytes | None:
+    """Return the raw bytes of a stored blob, or None if it is not one."""
+
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw if len(raw) >= _MIN_BLOB_BYTES else None
+
+
 def _aad(library_id: str) -> bytes:
     if not is_valid_library_id(library_id):
         raise ValueError("invalid library ID")
     return library_id.encode("ascii")
+
+
+def _display_aad(display_id: str) -> bytes:
+    if not DISPLAY_ID_PATTERN.fullmatch(display_id):
+        raise ValueError("invalid display ID")
+    return b"display:" + display_id.encode("ascii")
