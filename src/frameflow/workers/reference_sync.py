@@ -29,7 +29,12 @@ from frameflow.services.reference_fetch import (
     reference_provider_factory,
 )
 from frameflow.services.request_budget import RequestBudget
-from frameflow.storage import BUSY_TIMEOUT_SECONDS, LibraryRepository, open_existing
+from frameflow.storage import (
+    BUSY_TIMEOUT_SECONDS,
+    LibraryRepository,
+    open_existing,
+    rollback_if_open,
+)
 
 _logger = get_logger("frameflow.workers.reference_sync")
 
@@ -249,6 +254,7 @@ class ReferenceSyncWorker:
                 try:
                     delay = self.tick(connection)
                 except Exception as exc:  # never let the loop die; retried next minute
+                    rollback_if_open(connection)
                     _logger.error(
                         "Reference sync worker step failed: %s: %s",
                         type(exc).__name__,
@@ -286,6 +292,8 @@ class ReferenceSyncWorker:
                 if self._budget_spent(library_id, now):
                     continue
                 self._poll(repository, synchronizer, library_id)
+                # _poll reports its own failures; none may hold a lock until the next poll.
+                rollback_if_open(connection)
 
         return self._delay(self._monotonic())
 

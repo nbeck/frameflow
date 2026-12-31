@@ -36,6 +36,7 @@ from frameflow.services.request_budget import RequestBudget
 from frameflow.storage import (
     BUSY_TIMEOUT_SECONDS,
     LibraryRepository,
+    PhotoRepository,
     initialize_database,
     open_existing,
 )
@@ -1152,3 +1153,57 @@ def test_decision_with_the_kill_switch_never_starts_the_worker(cap: int) -> None
 
     assert not start
     assert "FRAMEFLOW_MAX_REFERENCE_LIBRARIES=0" in reason
+
+
+# --- A failed step never keeps a database lock (#197) -----------------------------------
+
+
+@pytest.mark.parametrize(("where", "outcome"), [("apply", "failed"), ("library read", "error")])
+def test_a_failed_poll_releases_the_connection(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, outcome: str
+) -> None:
+    world.add("a")
+    world.factory.queues["a"] = [listing(asset("asset-1"), complete=True)] * 2
+    worker = world.worker(refresh_seconds=100_000.0)
+    worker.tick(world.connection)
+    world.clock.advance(60.0 + 600.0)
+
+    def leaves_a_transaction_open(*_args: object) -> None:
+        world.connection.execute("BEGIN IMMEDIATE")
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        if where == "apply":
+            patch.setattr(PhotoRepository, "apply_reference_changes", leaves_a_transaction_open)
+        else:
+            patch.setattr(LibraryRepository, "get", leaves_a_transaction_open)
+        worker.tick(world.connection)
+
+    assert world.state.snapshot()["a"].outcome == outcome
+    assert not world.connection.in_transaction
+    world.clock.advance(2 * INTERVAL)
+    worker.tick(world.connection)
+    assert world.state.snapshot()["a"].outcome == "applied"
+
+
+def test_a_failed_step_releases_the_connection(world: World) -> None:
+    worker = world.worker(refresh_seconds=0.01)
+    open_at_start: list[bool] = []
+    done = threading.Event()
+
+    def tick(connection: sqlite3.Connection) -> float:
+        open_at_start.append(connection.in_transaction)
+        if len(open_at_start) >= 2:
+            done.set()
+            return 60.0
+        connection.execute("BEGIN IMMEDIATE")
+        raise sqlite3.OperationalError("database is locked")
+
+    worker.tick = tick  # type: ignore[method-assign]
+    worker.start()
+    try:
+        assert done.wait(5.0)
+    finally:
+        worker.stop()
+
+    assert open_at_start == [False, False]

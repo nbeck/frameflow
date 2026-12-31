@@ -540,3 +540,47 @@ def test_local_display_hit_is_not_touched(tmp_path: Path, monkeypatch: pytest.Mo
         assert touched == []
     finally:
         database.close()
+
+
+def test_a_failed_request_releases_the_connection_and_the_next_one_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#197: one failed history write must not stop every later request."""
+
+    database = initialize_database(tmp_path / "frameflow.db")
+    try:
+        photo_path = tmp_path / "photo.jpg"
+        photo_path.write_bytes(b"fake")
+        photos = PhotoRepository(database)
+        photos.upsert(
+            Photo(
+                id="hash-1",
+                library_id="default",
+                source=LocalSource(photo_path),
+                content_hash="hash-1",
+                file_size=4,
+                width=1,
+                height=1,
+                image_format="JPEG",
+            )
+        )
+        service = PhotoService(
+            photo_repository=photos,
+            history_repository=RotationHistoryRepository(database),
+            selection_service=PhotoSelectionService(RotationEngine()),
+        )
+
+        def leaves_a_transaction_open(*_args: object) -> None:
+            database.execute("BEGIN IMMEDIATE")
+            raise sqlite3.OperationalError("database is locked")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(RotationHistoryRepository, "record", leaves_a_transaction_open)
+            with pytest.raises(sqlite3.OperationalError):
+                service.get_next_photo("default", "kitchen")
+
+        assert not database.in_transaction
+        served = service.get_next_photo("default", "kitchen")
+        assert served is not None and served.id == "hash-1"
+    finally:
+        database.close()

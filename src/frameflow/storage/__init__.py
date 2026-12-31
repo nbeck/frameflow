@@ -6,6 +6,7 @@ from .database import (
     DatabaseUnavailableError,
     initialize_database,
     open_existing,
+    write_probe_error,
 )
 from .displays import (
     DisplayChangedError,
@@ -21,7 +22,7 @@ from .libraries import (
     LinkChangedError,
     RemovalCounts,
 )
-from .migrations import get_schema_version, set_schema_version
+from .migrations import get_schema_version, set_schema_version, write_backup
 from .photos import (
     PhotoConflictError,
     PhotoRepository,
@@ -31,6 +32,7 @@ from .photos import (
     ReferenceRow,
 )
 from .schema import DEFAULT_LIBRARY_ID
+from .transactions import ServerConnection, rollback_if_open, write_transaction
 
 __all__ = [
     "BUSY_TIMEOUT_SECONDS",
@@ -53,8 +55,13 @@ __all__ = [
     "ReferencePhotoValues",
     "ReferenceRow",
     "RemovalCounts",
+    "ServerConnection",
     "get_schema_version",
     "initialize_database",
     "open_existing",
+    "rollback_if_open",
     "set_schema_version",
+    "write_backup",
+    "write_probe_error",
+    "write_transaction",
 ]

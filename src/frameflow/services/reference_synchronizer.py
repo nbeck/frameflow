@@ -29,6 +29,7 @@ from frameflow.storage import (
     PhotoRepository,
     ReferenceApplyOutcome,
     ReferencePhotoValues,
+    rollback_if_open,
 )
 
 _logger = get_logger("frameflow.services.reference_sync")
@@ -102,6 +103,7 @@ class ReferenceSynchronizer:
         cache: DisplayImageCache,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._connection = connection
         self._photos = PhotoRepository(connection)
         self._libraries = LibraryRepository(connection)
         self._cache = cache
@@ -271,6 +273,7 @@ class ReferenceSynchronizer:
     def _failed(
         self, slug: str, phase: str, exc: Exception, secrets: Iterable[str]
     ) -> ReferenceSyncResult:
+        rollback_if_open(self._connection)
         _logger.warning(
             "Reference sync %s failed during %s: %s: %s",
             slug,

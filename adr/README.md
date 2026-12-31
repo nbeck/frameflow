@@ -23,3 +23,4 @@ Use `0000-template.md` for new decisions.
 | [0013](0013-provider-scoped-photo-identity.md) | Provider-Scoped Photo Identity | Accepted (2026-12-05) |
 | [0014](0014-multi-library-hosting.md) | Multi-Library Hosting for Family and Friends | Accepted; amended by ADR-0015 |
 | [0015](0015-operator-admin-page.md) | Operator Admin Page Behind Cloudflare Access | Accepted (2026-12-16) |
+| [0016](0016-wal-and-one-write-path.md) | WAL Mode and One Write Path | Accepted (2026-12-31) |

@@ -149,13 +149,24 @@ def backup_before_migration(connection: sqlite3.Connection, version: int) -> Pat
         _logger.warning("Backup already exists, not overwriting: %s", backup_path)
         return None
 
+    write_backup(connection, backup_path)
+    _logger.info("Backed up schema v%d database before migrating: %s", version, backup_path)
+    return backup_path
+
+
+def write_backup(connection: sqlite3.Connection, backup_path: Path) -> None:
+    """Copy the database to backup_path as one self-contained file.
+
+    A copy of a WAL database is itself marked WAL. Switching the copy to a rollback journal
+    leaves no -wal file next to it that a restore could miss (ADR-0016).
+    """
+
     target = sqlite3.connect(backup_path)
     try:
         connection.backup(target)
+        target.execute("PRAGMA journal_mode=DELETE")
     finally:
         target.close()
-    _logger.info("Backed up schema v%d database before migrating: %s", version, backup_path)
-    return backup_path
 
 
 def _add_available_column(connection: sqlite3.Connection) -> None:

@@ -17,6 +17,8 @@ from frameflow.domain import (
     split_photo_id,
 )
 
+from .transactions import rollback_if_open, write_transaction
+
 _PHOTO_COLUMNS = """
     library_id,
     source_path,
@@ -111,6 +113,11 @@ class PhotoRepository:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
 
+    def rollback_if_open(self) -> None:
+        """Release a transaction a failed request left open. The caller holds write_lock."""
+
+        rollback_if_open(self._connection)
+
     def upsert(self, photo: Photo) -> None:
         """Store a photo found at its source_path (ADR-0012).
 
@@ -148,64 +155,62 @@ class PhotoRepository:
         path_held_by_other_content = (str(source_path), photo.content_hash)
 
         try:
-            self._connection.execute(
-                """
-                DELETE FROM photos
-                WHERE source_path = ? AND photo_key <> ?
-                AND NOT EXISTS (
-                    SELECT 1 FROM photo_history WHERE photo_id = photos.photo_key
-                )
-                """,
-                path_held_by_other_content,
-            )
-            self._connection.execute(
-                """
-                UPDATE photos
-                SET source_path = NULL, available = 0, updated_at = CURRENT_TIMESTAMP
-                WHERE source_path = ? AND photo_key <> ?
-                """,
-                path_held_by_other_content,
-            )
-            cursor = self._connection.execute(
-                """
-                UPDATE photos
-                SET
-                    library_id = ?,
-                    source_path = ?,
-                    file_size = ?,
-                    width = ?,
-                    height = ?,
-                    image_format = ?,
-                    modified_at = ?,
-                    available = 1,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE photo_key = ?
-                """,
-                values,
-            )
-            if cursor.rowcount == 0:
+            with write_transaction(self._connection):
                 self._connection.execute(
                     """
-                    INSERT INTO photos (
-                        library_id,
-                        source_path,
-                        file_size,
-                        width,
-                        height,
-                        image_format,
-                        modified_at,
-                        photo_key,
-                        available
+                    DELETE FROM photos
+                    WHERE source_path = ? AND photo_key <> ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM photo_history WHERE photo_id = photos.photo_key
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    path_held_by_other_content,
+                )
+                self._connection.execute(
+                    """
+                    UPDATE photos
+                    SET source_path = NULL, available = 0, updated_at = CURRENT_TIMESTAMP
+                    WHERE source_path = ? AND photo_key <> ?
+                    """,
+                    path_held_by_other_content,
+                )
+                cursor = self._connection.execute(
+                    """
+                    UPDATE photos
+                    SET
+                        library_id = ?,
+                        source_path = ?,
+                        file_size = ?,
+                        width = ?,
+                        height = ?,
+                        image_format = ?,
+                        modified_at = ?,
+                        available = 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE photo_key = ?
                     """,
                     values,
                 )
+                if cursor.rowcount == 0:
+                    self._connection.execute(
+                        """
+                        INSERT INTO photos (
+                            library_id,
+                            source_path,
+                            file_size,
+                            width,
+                            height,
+                            image_format,
+                            modified_at,
+                            photo_key,
+                            available
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                        """,
+                        values,
+                    )
         except sqlite3.IntegrityError as exc:
-            self._connection.rollback()
             raise PhotoConflictError(source_path, exc) from exc
-
-        self._connection.commit()
 
     def reference_rows(self, library_id: str) -> list[ReferenceRow]:
         """Return the library's stored reference rows, available or not, ordered by ID."""
@@ -269,8 +274,7 @@ class PhotoRepository:
         """
 
         connection = self._connection
-        connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(connection, immediate=True):
             library = connection.execute(
                 "SELECT provider, link_token_enc FROM libraries"
                 " WHERE id = ? AND provider != 'local'",
@@ -403,10 +407,6 @@ class PhotoRepository:
                 """,
                 (provider_state, synced_at.isoformat(), library_id),
             )
-        except BaseException:
-            connection.rollback()
-            raise
-        connection.commit()
 
         return ReferenceApplyResult(
             outcome=ReferenceApplyOutcome.APPLIED,
@@ -458,16 +458,15 @@ class PhotoRepository:
             return 0
 
         updated = 0
-        for path in paths:
-            cursor = self._connection.execute(
-                "UPDATE photos"
-                " SET available = 0, updated_at = CURRENT_TIMESTAMP"
-                " WHERE library_id = ? AND source_path = ? AND available = 1",
-                (library_id, str(path)),
-            )
-            updated += cursor.rowcount
-
-        self._connection.commit()
+        with write_transaction(self._connection):
+            for path in paths:
+                cursor = self._connection.execute(
+                    "UPDATE photos"
+                    " SET available = 0, updated_at = CURRENT_TIMESTAMP"
+                    " WHERE library_id = ? AND source_path = ? AND available = 1",
+                    (library_id, str(path)),
+                )
+                updated += cursor.rowcount
 
         return updated
 
@@ -483,13 +482,12 @@ class PhotoRepository:
         existing_paths = {Path(str(row[0])) for row in rows}
         missing_paths = existing_paths - current_paths
 
-        for path in missing_paths:
-            self._connection.execute(
-                "DELETE FROM photos WHERE source_path = ?",
-                (str(path),),
-            )
-
-        self._connection.commit()
+        with write_transaction(self._connection):
+            for path in missing_paths:
+                self._connection.execute(
+                    "DELETE FROM photos WHERE source_path = ?",
+                    (str(path),),
+                )
 
         return len(missing_paths)
 

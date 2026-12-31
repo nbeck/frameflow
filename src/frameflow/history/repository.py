@@ -6,6 +6,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from frameflow.domain import DisplayEvent
+from frameflow.storage import write_transaction
 
 
 class PhotoNotInLibraryError(ValueError):
@@ -25,27 +26,27 @@ class RotationHistoryRepository:
         not in the library: for example, sync deleted its row after it was selected.
         """
 
-        cursor = self._connection.execute(
-            """
-            INSERT INTO photo_history (
-                photo_id,
-                client_name,
-                displayed_at
+        with write_transaction(self._connection):
+            cursor = self._connection.execute(
+                """
+                INSERT INTO photo_history (
+                    photo_id,
+                    client_name,
+                    displayed_at
+                )
+                SELECT ?, ?, ?
+                WHERE EXISTS (
+                    SELECT 1 FROM photos WHERE photo_key = ? AND library_id = ?
+                )
+                """,
+                (
+                    event.photo_id,
+                    event.client_id,
+                    event.displayed_at.isoformat(),
+                    event.photo_id,
+                    library_id,
+                ),
             )
-            SELECT ?, ?, ?
-            WHERE EXISTS (
-                SELECT 1 FROM photos WHERE photo_key = ? AND library_id = ?
-            )
-            """,
-            (
-                event.photo_id,
-                event.client_id,
-                event.displayed_at.isoformat(),
-                event.photo_id,
-                library_id,
-            ),
-        )
-        self._connection.commit()
 
         if cursor.rowcount == 0:
             raise PhotoNotInLibraryError(

@@ -26,6 +26,7 @@ from frameflow.api.dependencies import (
     get_auth_config,
     get_database_connection,
     get_display_repository,
+    get_health_probe,
     get_history_repository,
     get_library_repository,
     get_settings,
@@ -107,10 +108,19 @@ def _isolated_database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setenv("FRAMEFLOW_DATABASE_PATH", str(tmp_path / "default.db"))
     get_settings.cache_clear()
+    get_health_probe.cache_clear()
     _close_cached_connection()
     yield
     _close_cached_connection()
+    get_health_probe.cache_clear()
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def default_database() -> sqlite3.Connection:
+    """Create the default database, as startup does. /health is 503 without it (#197)."""
+
+    return get_database_connection()
 
 
 @pytest.fixture(autouse=True)

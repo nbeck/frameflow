@@ -71,6 +71,7 @@ def _status(url: str, headers: dict[str, str] | None = None) -> int:
         return exc.code
 
 
+@pytest.mark.usefixtures("default_database")
 def test_tokens_never_reach_access_or_application_logs(server_url: str) -> None:
     access = _Capture()
     everything = _Capture()

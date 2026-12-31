@@ -2,6 +2,7 @@
 
 from collections import deque
 from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,7 +41,12 @@ class PhotoSynchronizer:
         repository: PhotoRepository,
         extractor: MetadataExtractor,
         library_id: str,
+        write_lock: AbstractContextManager[object] | None = None,
     ) -> None:
+        """write_lock is held for each write, never for the whole scan. Pass the server's
+        write_lock when the repository uses its shared connection (#197)."""
+
+        self._write_lock = write_lock if write_lock is not None else nullcontext()
         self._repository = repository
         self._extractor = extractor
         self._library_id = library_id
@@ -87,7 +93,8 @@ class PhotoSynchronizer:
                     )
                     continue
                 winners[photo.id] = candidate.path
-                self._repository.upsert(photo)
+                with self._write_lock:
+                    self._repository.upsert(photo)
                 processed += 1
             except (OSError, PhotoConflictError) as exc:
                 skipped_count += 1
@@ -102,7 +109,8 @@ class PhotoSynchronizer:
 
         missing_paths = self._repository.list_paths(self._library_id) - current_paths
         # Only rows that change from available count, so a file still missing is quiet (#168).
-        marked = self._repository.mark_unavailable(self._library_id, missing_paths)
+        with self._write_lock:
+            marked = self._repository.mark_unavailable(self._library_id, missing_paths)
         if marked:
             _logger.warning("Marked %d photo(s) as unavailable", marked)
 
