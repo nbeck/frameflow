@@ -123,6 +123,18 @@ class RotationHistoryRepository:
         ).fetchall()
         return {str(row[0]): datetime.fromisoformat(str(row[1])) for row in rows}
 
+    def served_between(self, start: datetime, end: datetime) -> set[str]:
+        """Return the clients served a photo from `start` to `end`, both included.
+
+        Compared as UTC ISO strings, as in count_since. Served by the displayed_at index.
+        """
+
+        rows = self._connection.execute(
+            "SELECT DISTINCT client_name FROM photo_history WHERE displayed_at BETWEEN ? AND ?",
+            (start.astimezone(UTC).isoformat(), end.astimezone(UTC).isoformat()),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
+
     def count_since(self, client_name: str, since: datetime) -> int:
         """Return how many photos a client was served at or after `since`, in any library.
 

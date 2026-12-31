@@ -466,6 +466,24 @@ To roll back after an upgrade:
 Display events recorded after the upgrade are lost by the rollback; photos are rediscovered by
 the next sync.
 
+### Overview warnings
+
+The admin page's Overview lists these under **Needs attention**:
+
+| Warning | Meaning | What to do |
+|---|---|---|
+| `Database can't save changes.` | The checks behind [`/health`](#health) are failing: the database refuses a write, or every write on the server's own connection has failed for at least 60 seconds. `/health` returns `503` at the same time, so an uptime monitor that watches it sends its email. | Restart FrameFlow (`docker compose restart frameflow`), then check that `/health` returns `200`. If it does not, look for `Health: the database cannot save changes` in the log: it names the reason (a full disk, for example). |
+| `Status unavailable: database busy` | The page could not read the database within a second, so it leaves out the library and display tables. The log line `admin overview: the database could not be read` names the reason. | Reload the page. If it stays, restart FrameFlow. |
+| `Display <id>: no photo served in 1 hour` | The display got a photo in the last 24 hours but none in the last hour, and yesterday it got one in the 30 minutes before this time of day. Nothing is emailed: `/health` does not cover it. | Check that the screen is on and online, then look for that display's requests in the log. If several displays stopped together, or `/health` is `503`, restart FrameFlow. |
+
+The display warning compares with yesterday so that idle screens and screens that sleep at night
+do not warn. Three limits:
+
+- "Time of day" follows `TZ`.
+- A screen that stops while it is asleep is flagged only after its usual wake time. The warning
+  can also appear for a day after a screen's schedule changes. It clears at the next photo.
+- Displays in `FRAMEFLOW_DISPLAY_TOKENS` are never checked.
+
 ---
 
 ## Logging
@@ -489,4 +507,6 @@ Set `FRAMEFLOW_LOG_LEVEL=DEBUG` to see per-file sync activity.
 | `frameflow.workers.reference_sync` | `INFO` | Reference sync `<library>`: applied (with counts); worker stopped |
 | `frameflow.workers.reference_sync` | `WARNING` | Library poll failed (error type, no token or URL); link cannot be decrypted; every library paused (throttled) |
 | `frameflow.workers.reference_sync` | `ERROR` | Worker could not open the database; a worker step failed (retried a minute later) |
+| `frameflow.services.health` | `WARNING` | The database cannot save changes (with the reason); `INFO` when it can again |
+| `frameflow.api.admin` | `WARNING` | The Overview could not read the database (SQLite error name) |
 | `frameflow.scanning.synchronizer` | `WARNING` | File skipped during sync due to read error (with traceback) |

@@ -86,6 +86,16 @@ def write_probe_error(path: Path, timeout: float = 1.0) -> str | None:
     return None
 
 
+def open_read_only(path: Path, timeout: float = 1.0) -> sqlite3.Connection:
+    """Open a short-lived read-only connection. The caller closes it.
+
+    For a page that must load while the server's shared connection is stuck: a blocked read
+    raises after about timeout seconds, and a missing file is an error, never created.
+    """
+
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+
+
 class DatabaseUnavailableError(Exception):
     """The database is missing or at another schema version. The message names the path."""
 

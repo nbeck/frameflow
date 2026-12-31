@@ -6,6 +6,7 @@ from .database import (
     DatabaseUnavailableError,
     initialize_database,
     open_existing,
+    open_read_only,
     write_probe_error,
 )
 from .displays import (
@@ -59,6 +60,7 @@ __all__ = [
     "get_schema_version",
     "initialize_database",
     "open_existing",
+    "open_read_only",
     "rollback_if_open",
     "set_schema_version",
     "write_backup",

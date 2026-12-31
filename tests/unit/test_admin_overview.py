@@ -104,6 +104,7 @@ def test_detail_pages_mark_their_section(
     assert f'href="{current}" class="current"' in _get(client, admin_page, path)
 
 
+@pytest.mark.usefixtures("default_database")
 def test_overview_with_nothing_to_report(admin_page: Any, client: TestClient) -> None:
     text = _text(_get(client, admin_page, "/admin"))
 
