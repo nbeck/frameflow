@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .schema import DEFAULT_LIBRARY_ID
+from .transactions import write_transaction
 
 
 class DisplayExistsError(Exception):
@@ -113,28 +114,23 @@ class DisplayRepository:
 
         if library_id == DEFAULT_LIBRARY_ID:
             raise NoSuchLibraryError(library_id)
-        self._connection.execute("BEGIN IMMEDIATE")
         try:
-            exists = self._connection.execute(
-                "SELECT 1 FROM libraries WHERE id = ?", (library_id,)
-            ).fetchone()
-            if exists is None:
-                raise NoSuchLibraryError(library_id)
-            self._connection.execute(
-                "INSERT INTO displays (display_id, library_id, token_sha256, token_ciphertext)"
-                " VALUES (?, ?, ?, ?)",
-                (display_id, library_id, token_sha256, token_ciphertext),
-            )
+            with write_transaction(self._connection, immediate=True):
+                exists = self._connection.execute(
+                    "SELECT 1 FROM libraries WHERE id = ?", (library_id,)
+                ).fetchone()
+                if exists is None:
+                    raise NoSuchLibraryError(library_id)
+                self._connection.execute(
+                    "INSERT INTO displays (display_id, library_id, token_sha256, token_ciphertext)"
+                    " VALUES (?, ?, ?, ?)",
+                    (display_id, library_id, token_sha256, token_ciphertext),
+                )
         except sqlite3.IntegrityError as exc:
-            self._connection.rollback()
             if "displays.display_id" in str(exc):
                 raise DisplayExistsError(display_id) from None
             # A token_sha256 collision needs a SHA-256 collision; never echo the value.
             raise sqlite3.IntegrityError("display could not be stored") from None
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
 
     def replace_token(self, display_id: str, token_sha256: str, token_ciphertext: str) -> bool:
         """Swap a display's digest and stored URL together (Make a new URL, ADR-0015).
@@ -143,34 +139,24 @@ class DisplayRepository:
         False, writing nothing, if there is no such display.
         """
 
-        self._connection.execute("BEGIN IMMEDIATE")
         try:
-            cursor = self._connection.execute(
-                "UPDATE displays SET token_sha256 = ?, token_ciphertext = ?,"
-                " updated_at = CURRENT_TIMESTAMP WHERE display_id = ?",
-                (token_sha256, token_ciphertext, display_id),
-            )
+            with write_transaction(self._connection, immediate=True):
+                cursor = self._connection.execute(
+                    "UPDATE displays SET token_sha256 = ?, token_ciphertext = ?,"
+                    " updated_at = CURRENT_TIMESTAMP WHERE display_id = ?",
+                    (token_sha256, token_ciphertext, display_id),
+                )
         except sqlite3.IntegrityError:
-            self._connection.rollback()
             raise sqlite3.IntegrityError("display could not be stored") from None
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
         return cursor.rowcount > 0
 
     def remove(self, display_id: str) -> bool:
         """Delete a display. Returns False if there was no such display."""
 
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(self._connection, immediate=True):
             cursor = self._connection.execute(
                 "DELETE FROM displays WHERE display_id = ?", (display_id,)
             )
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
         return cursor.rowcount > 0
 
 

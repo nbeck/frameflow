@@ -9,6 +9,7 @@ from frameflow.infrastructure.logging import get_logger
 
 from .migrations import get_schema_version, migrate, set_schema_version
 from .schema import SCHEMA_SQL, SCHEMA_VERSION
+from .transactions import ServerConnection
 
 _logger = get_logger("frameflow.storage")
 
@@ -17,18 +18,24 @@ _logger = get_logger("frameflow.storage")
 BUSY_TIMEOUT_SECONDS = 5.0
 
 
-def initialize_database(path: Path) -> sqlite3.Connection:
-    """Initialize and return a SQLite database connection."""
+def initialize_database(path: Path) -> ServerConnection:
+    """Initialize the database and return the server's connection to it."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(path, check_same_thread=False, timeout=BUSY_TIMEOUT_SECONDS)
+    connection = sqlite3.connect(
+        path,
+        check_same_thread=False,
+        timeout=BUSY_TIMEOUT_SECONDS,
+        factory=ServerConnection,
+    )
     connection.execute("PRAGMA foreign_keys = ON")
     # An existing database is migrated before SCHEMA_SQL runs: SCHEMA_SQL describes the
     # latest schema (for example an index on a column a step has yet to add), and the
     # pre-migration backup must hold the old schema only.
     if _has_schema(connection):
         migrate(connection)
+    _enable_wal(connection)
     connection.executescript(SCHEMA_SQL)
     set_schema_version(connection)
     connection.commit()
@@ -36,6 +43,47 @@ def initialize_database(path: Path) -> sqlite3.Connection:
     _logger.debug("Database ready at %s (schema v%d)", path, SCHEMA_VERSION)
 
     return connection
+
+
+def _enable_wal(connection: sqlite3.Connection) -> None:
+    """Switch the database file to WAL, so a reader never blocks a commit (ADR-0016).
+
+    The mode is stored in the file: every later connection uses it, from any image. If it
+    cannot be set (a filesystem without shared memory, or another process holds the file),
+    FrameFlow runs in the mode the file has.
+    """
+
+    try:
+        mode = str(connection.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+    except sqlite3.OperationalError as exc:
+        _logger.warning("Database journal mode: WAL could not be enabled (%s)", exc)
+        return
+    if mode == "wal":
+        _logger.info("Database journal mode: wal")
+    else:
+        _logger.warning("Database journal mode: %s (WAL could not be enabled)", mode)
+
+
+def write_probe_error(path: Path, timeout: float = 1.0) -> str | None:
+    """Return None if the database can take a write now, else SQLite's error name.
+
+    Takes and releases the write lock on a fresh connection, waiting at most about timeout
+    seconds. It never uses the server's shared connection, which may be the stuck one, and
+    never creates a missing file. Nothing is written.
+    """
+
+    try:
+        connection = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=rw", uri=True, timeout=timeout, isolation_level=None
+        )
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("ROLLBACK")
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        return getattr(exc, "sqlite_errorname", type(exc).__name__)
+    return None
 
 
 class DatabaseUnavailableError(Exception):

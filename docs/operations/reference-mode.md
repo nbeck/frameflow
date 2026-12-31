@@ -260,9 +260,13 @@ the env file:
 
 ```bash
 docker run --rm -v frameflow-data:/app/data frameflow:<tag> \
-  sh -c 'mv /app/data/frameflow.db /app/data/frameflow.db.rotated && \
-         cp /app/data/frameflow.db.keyrot-v<old version>.bak /app/data/frameflow.db'
+  sh -c 'cd /app/data && for s in "" -wal -shm -journal; do \
+           [ ! -e frameflow.db$s ] || mv frameflow.db$s frameflow.db.rotated$s || exit 1; done && \
+         cp frameflow.db.keyrot-v<old version>.bak frameflow.db'
 ```
+
+The loop moves the database's `-wal`, `-shm` and `-journal` files too: SQLite could apply a
+leftover one to the restored file and corrupt it.
 
 Then start the container. Display history written since the rotation is lost. Delete the
 `.keyrot-v<old version>.bak` file once you no longer need it: it holds links encrypted under

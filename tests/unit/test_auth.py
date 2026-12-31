@@ -139,6 +139,7 @@ def test_admin_routes_accept_admin_bearer(client: TestClient, method: str, path:
     assert response.status_code != 401
 
 
+@pytest.mark.usefixtures("default_database")
 def test_health_is_open(client: TestClient) -> None:
     response = client.get("/health")
 

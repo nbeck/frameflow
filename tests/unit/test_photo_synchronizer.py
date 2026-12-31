@@ -107,6 +107,7 @@ def test_sync_marks_a_missing_file_once_and_stays_quiet_after(
         synchronizer.sync([_make_candidate(kept), _make_candidate(gone)])
         gone.unlink()
         caplog.set_level("WARNING", logger="frameflow.scanning.synchronizer")
+        caplog.clear()
 
         synchronizer.sync([_make_candidate(kept)])
         first = [r.getMessage() for r in caplog.records]

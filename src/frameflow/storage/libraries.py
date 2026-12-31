@@ -13,6 +13,7 @@ from frameflow.domain import Library
 from .displays import DisplayChangedError, DisplayExistsError
 from .photos import AVAILABLE_RULE
 from .schema import DEFAULT_LIBRARY_ID
+from .transactions import write_transaction
 
 _COLUMNS = """
     id,
@@ -101,40 +102,38 @@ class LibraryRepository:
         """
 
         try:
-            self._connection.execute(
-                """
-                INSERT INTO libraries (
-                    id,
-                    name,
-                    provider,
-                    status,
-                    status_detail,
-                    link_token_enc,
-                    provider_state,
-                    throttled_until,
-                    last_synced_at
+            with write_transaction(self._connection):
+                self._connection.execute(
+                    """
+                    INSERT INTO libraries (
+                        id,
+                        name,
+                        provider,
+                        status,
+                        status_detail,
+                        link_token_enc,
+                        provider_state,
+                        throttled_until,
+                        last_synced_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        library.id,
+                        library.name,
+                        library.provider,
+                        library.status,
+                        library.status_detail,
+                        library.link_token_enc,
+                        library.provider_state,
+                        _format(library.throttled_until),
+                        _format(library.last_synced_at),
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    library.id,
-                    library.name,
-                    library.provider,
-                    library.status,
-                    library.status_detail,
-                    library.link_token_enc,
-                    library.provider_state,
-                    _format(library.throttled_until),
-                    _format(library.last_synced_at),
-                ),
-            )
         except sqlite3.IntegrityError as exc:
-            self._connection.rollback()
             if "libraries.id" in str(exc):
                 raise LibraryExistsError(library.id) from exc
             raise
-
-        self._connection.commit()
 
     def count_reference(self) -> int:
         """Return how many reference libraries (provider other than local) are stored."""
@@ -183,27 +182,22 @@ class LibraryRepository:
 
         if library.provider == "local":
             raise ValueError("add_reference stores reference libraries only")
-        self._connection.execute("BEGIN IMMEDIATE")
         try:
-            count = self.count_reference()
-            if count >= limit:
-                raise LibraryLimitError(count, limit)
-            self._connection.execute(
-                """
-                INSERT INTO libraries (id, name, provider, link_token_enc)
-                VALUES (?, ?, ?, ?)
-                """,
-                (library.id, library.name, library.provider, library.link_token_enc),
-            )
+            with write_transaction(self._connection, immediate=True):
+                count = self.count_reference()
+                if count >= limit:
+                    raise LibraryLimitError(count, limit)
+                self._connection.execute(
+                    """
+                    INSERT INTO libraries (id, name, provider, link_token_enc)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (library.id, library.name, library.provider, library.link_token_enc),
+                )
         except sqlite3.IntegrityError as exc:
-            self._connection.rollback()
             if "libraries.id" in str(exc):
                 raise LibraryExistsError(library.id) from exc
             raise
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
 
     def add_reference_with_display(
         self,
@@ -222,8 +216,7 @@ class LibraryRepository:
 
         if library.provider == "local":
             raise ValueError("add_reference_with_display stores reference libraries only")
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(self._connection, immediate=True):
             count = self.count_reference()
             if count >= limit:
                 raise LibraryLimitError(count, limit)
@@ -248,10 +241,6 @@ class LibraryRepository:
                     raise DisplayExistsError(display_id) from None
                 # A token_sha256 collision needs a SHA-256 collision; never echo the value.
                 raise sqlite3.IntegrityError("display could not be stored") from None
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
 
     def set_link(self, library_id: str, link_token_enc: str) -> bool:
         """Replace a reference library's stored link. Returns False if there is no such row.
@@ -260,21 +249,21 @@ class LibraryRepository:
         and last_synced_at are reset, so the next sync relists it.
         """
 
-        cursor = self._connection.execute(
-            """
-            UPDATE libraries
-            SET link_token_enc = ?,
-                provider_state = NULL,
-                status = 'ok',
-                status_detail = NULL,
-                throttled_until = NULL,
-                last_synced_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND provider != 'local'
-            """,
-            (link_token_enc, library_id),
-        )
-        self._connection.commit()
+        with write_transaction(self._connection):
+            cursor = self._connection.execute(
+                """
+                UPDATE libraries
+                SET link_token_enc = ?,
+                    provider_state = NULL,
+                    status = 'ok',
+                    status_detail = NULL,
+                    throttled_until = NULL,
+                    last_synced_at = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND provider != 'local'
+                """,
+                (link_token_enc, library_id),
+            )
         return cursor.rowcount > 0
 
     def replace_links(
@@ -291,8 +280,7 @@ class LibraryRepository:
         token_ciphertext change: status, state, sync times and token digests are untouched.
         """
 
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(self._connection, immediate=True):
             for library_id, (expected, replacement) in changes.items():
                 cursor = self._connection.execute(
                     "UPDATE libraries SET link_token_enc = ? WHERE id = ? AND provider != 'local'"
@@ -309,10 +297,6 @@ class LibraryRepository:
                 )
                 if cursor.rowcount != 1:
                     raise DisplayChangedError(display_id)
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
 
     def reference_libraries(self) -> builtins.list[Library]:
         """Return every reference library (provider != 'local'), ordered by ID."""
@@ -356,8 +340,8 @@ class LibraryRepository:
         if not isinstance(expected_link_token_enc, _Unguarded):
             query += " AND link_token_enc IS ?"  # IS: a NULL link matches a NULL link
             params.append(expected_link_token_enc)
-        cursor = self._connection.execute(query, params)
-        self._connection.commit()
+        with write_transaction(self._connection):
+            cursor = self._connection.execute(query, params)
         return cursor.rowcount > 0
 
     def accept_sync(self, library_id: str) -> bool:
@@ -367,16 +351,16 @@ class LibraryRepository:
         one-shot: the next successful apply clears status_detail.
         """
 
-        cursor = self._connection.execute(
-            """
-            UPDATE libraries
-            SET status_detail = 'anomaly-accepted',
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND status_detail = 'anomaly'
-            """,
-            (library_id,),
-        )
-        self._connection.commit()
+        with write_transaction(self._connection):
+            cursor = self._connection.execute(
+                """
+                UPDATE libraries
+                SET status_detail = 'anomaly-accepted',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status_detail = 'anomaly'
+                """,
+                (library_id,),
+            )
         return cursor.rowcount > 0
 
     def remove_with_data(self, library_id: str) -> RemovalCounts | None:
@@ -390,8 +374,7 @@ class LibraryRepository:
         if library_id == DEFAULT_LIBRARY_ID:
             raise ValueError("The default library cannot be removed")
 
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(self._connection, immediate=True):
             exists = self._connection.execute(
                 "SELECT 1 FROM libraries WHERE id = ?", (library_id,)
             ).fetchone()
@@ -412,10 +395,6 @@ class LibraryRepository:
                 "DELETE FROM displays WHERE library_id = ?", (library_id,)
             ).rowcount
             self._connection.execute("DELETE FROM libraries WHERE id = ?", (library_id,))
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
         return RemovalCounts(photos=photos, history=history, displays=displays)
 
     def purge_revoked(self, library_id: str, link_token_enc: str | None) -> RemovalCounts | None:
@@ -432,8 +411,7 @@ class LibraryRepository:
         if library_id == DEFAULT_LIBRARY_ID:
             raise ValueError("The default library cannot be purged")
 
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(self._connection, immediate=True):
             matched = self._connection.execute(
                 "SELECT 1 FROM libraries WHERE id = ? AND provider != 'local'"
                 " AND link_token_enc IS ?",
@@ -464,10 +442,6 @@ class LibraryRepository:
                 """,
                 (library_id,),
             )
-        except BaseException:
-            self._connection.rollback()
-            raise
-        self._connection.commit()
         return RemovalCounts(photos=photos, history=history, displays=0)
 
 

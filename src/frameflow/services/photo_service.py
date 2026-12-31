@@ -2,7 +2,8 @@
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,8 +26,9 @@ _logger = get_logger("frameflow.services.photos")
 # A reference photo's rendition is fetched with the lock released (ADR-0014, "Fetching
 # outside the rotation lock").
 _rotation_lock = threading.Lock()
-# Admin page writes to the shared connection (display add, new URL, remove) take this lock
-# too, so their transaction never interleaves with history writes (ADR-0015, AD2b).
+# Every other write to the shared connection takes this lock too, so no transaction
+# interleaves with a history write: admin page actions (ADR-0015, AD2b) and each write of a
+# local scan (#197).
 write_lock = _rotation_lock
 
 
@@ -160,7 +162,7 @@ class PhotoService:
         cached_only = False
         while True:
             # 1. Under the lock: select; serve a cached or local photo at once.
-            with _rotation_lock:
+            with self._locked_for_write():
                 picked = self._pick(
                     library_id, client_id, prepare, skipped_ids, skip_failed, cached_only
                 )
@@ -175,9 +177,20 @@ class PhotoService:
                 continue
 
             # 3. Re-take the lock to record history.
-            with _rotation_lock:
+            with self._locked_for_write():
                 self._record(library_id, client_id, picked.photo)
             return DisplayImage(photo=picked.photo, path=path)
+
+    @contextmanager
+    def _locked_for_write(self) -> Iterator[None]:
+        """Hold the rotation lock; a failure never leaves the connection in a transaction."""
+
+        with _rotation_lock:
+            try:
+                yield
+            except BaseException:
+                self._photo_repository.rollback_if_open()
+                raise
 
     def _pick(
         self,

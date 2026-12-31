@@ -29,12 +29,24 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   a provider-scoped ID there, not a content hash. No behavior change. The first start
   migrates v10 to v11 after writing `<database>.v10.bak`; to roll back, restore that backup
   and run the previous image together.
+- The database now runs in SQLite's WAL mode (issue #197, ADR-0016), so a read no longer blocks
+  a save. While FrameFlow runs there are `-wal` and `-shm` files next to the database; a clean
+  stop removes them. No schema change. Backups FrameFlow writes (`.bak`) are single files.
+- `GET /health` now checks that the database can take a write, and returns `503`
+  `{"status": "unavailable"}` when it cannot, or when every write by the server has failed for
+  at least 60 seconds (issue #197). It was `200` whenever the process
+  was alive.
 - An older `www.icloud.com/sharedalbum` link is no longer refused with an Upgrade Album
   message. A legacy link whose album code is missing or not valid gets one fixed message
   asking for the full link again. The album owner notice and security guide match.
 
 ### Fixed
 
+- A failed database write can no longer stop photo serving until a restart (issue #197). A
+  local scan's write and a reference sync's commit could fail at the same moment and leave both
+  connections holding a lock the other needed: every display request then returned `500`. Every
+  write now rolls back when it fails, and local scans take the same write lock as displays and
+  the admin page.
 - Legacy shared albums (`ss`) are no longer emptied by FrameFlow's own polls (issue #157).
   FrameFlow sent a `streamCtag` to ask whether an album had changed. After such a request,
   Apple served the album as empty until its owner turned sharing off and on. FrameFlow now
@@ -52,6 +64,9 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   first, then ask the owner to turn sharing off and on in Photos; if that gives a new link,
   run `library set-link`. Do not run `accept-sync` for it. Steps:
   `docs/operations/reference-mode.md`, "A legacy album that went empty".
+- **WAL mode.** Restoring a database backup must now also move aside `frameflow.db-wal`,
+  `-shm` and `-journal`; the steps in `docs/operations.md` and the deploy guide do this. Going
+  back to the previous image needs no database change.
 - **Schema v7.** The first start on this version migrates the database from v6 to v7 and
   first writes a backup to `<database>.v6.bak`. To roll back, stop FrameFlow, restore that
   backup and run the previous image.

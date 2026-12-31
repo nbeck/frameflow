@@ -254,7 +254,9 @@ volumes:
 - **Port:** published on `127.0.0.1` only. `cloudflared` on the same Mac reaches it; the LAN
   does not.
 - **Healthcheck:** no `healthcheck:` key, so the image's own `HEALTHCHECK` (`GET /health`
-  every 30 seconds) applies. A Compose `healthcheck` would override it: "Your Compose file can
+  every 30 seconds) applies. `/health` is `503` when the database cannot take a write, so the
+  container shows `unhealthy` after about 90 seconds. Docker Compose does not restart an
+  unhealthy container: run `docker compose restart frameflow`. A Compose `healthcheck` would override it: "Your Compose file can
   override the values set in the Dockerfile"
   ([Compose file reference: healthcheck](https://docs.docker.com/reference/compose-file/workload-spec/#healthcheck)).
 
@@ -586,10 +588,17 @@ container stopped, run the restore as the image's `frameflow` user, for example:
 ```bash
 docker compose down
 docker run --rm -v frameflow-data:/app/data frameflow:1.2.0 \
-  sh -c 'mv /app/data/frameflow.db /app/data/frameflow.db.upgraded && cp /app/data/frameflow.db.v<N>.bak /app/data/frameflow.db'
+  sh -c 'cd /app/data && for s in "" -wal -shm -journal; do [ ! -e frameflow.db$s ] || mv frameflow.db$s frameflow.db.upgraded$s || exit 1; done && cp frameflow.db.v<N>.bak frameflow.db'
 # set image: back to the previous tag in compose.yml, then:
 docker compose up -d
 ```
+
+Always move the `-wal`, `-shm` and `-journal` files with the database, as above: SQLite could
+apply a leftover one to the restored file and corrupt it.
+
+**If the release did not change the schema** (no `Migrated database schema` line), there is
+nothing to restore: set the previous tag and run `docker compose up -d`. The database stays in
+WAL mode (ADR-0016), which every FrameFlow image can open.
 
 Keep the previous image (`docker image ls frameflow`) until the new release has run for a
 while.
@@ -602,10 +611,14 @@ volume:
 
 ```bash
 mkdir -p ~/frameflow/backups
-docker compose exec frameflow python -c "import sqlite3; s = sqlite3.connect('/app/data/frameflow.db'); d = sqlite3.connect('/app/data/backup.db'); s.backup(d); d.close()"
+docker compose exec frameflow python -c "import sqlite3; s = sqlite3.connect('/app/data/frameflow.db'); d = sqlite3.connect('/app/data/backup.db'); s.backup(d); d.execute('PRAGMA journal_mode=DELETE'); d.close()"
 docker compose cp frameflow:/app/data/backup.db ~/frameflow/backups/frameflow-$(date +%Y%m%d).db
 docker compose exec frameflow rm /app/data/backup.db
 ```
+
+Do not copy `frameflow.db` itself while FrameFlow runs: recent changes are in
+`frameflow.db-wal` (ADR-0016). `PRAGMA journal_mode=DELETE` makes the copy one self-contained
+file.
 
 If you use reference libraries, `frameflow.env` holds `FRAMEFLOW_LINK_KEY`: keep its backup
 apart from the database backups, since the database's stored links are useless without it

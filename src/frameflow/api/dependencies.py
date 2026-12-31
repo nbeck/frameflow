@@ -38,6 +38,7 @@ from frameflow.security.access_jwt import (
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.services import PhotoService
 from frameflow.services.display_repeat import DisplayRepeatWindow
+from frameflow.services.health_probe import RECENT_FAILURE_SECONDS, HealthProbe
 from frameflow.services.photo_selection import PhotoSelectionService
 from frameflow.services.prefetch import Prefetcher
 from frameflow.services.reference_fetch import ReferenceFetcher, get_apple_pause
@@ -47,6 +48,7 @@ from frameflow.storage import (
     DisplayRepository,
     LibraryRepository,
     PhotoRepository,
+    ServerConnection,
     initialize_database,
 )
 from frameflow.workers.reference_sync import ReferenceSyncState
@@ -67,12 +69,25 @@ def get_settings() -> Settings:
 
 
 @lru_cache
-def get_database_connection() -> sqlite3.Connection:
+def get_database_connection() -> ServerConnection:
     """Return the shared SQLite database connection, initializing the schema on first run."""
 
     settings = load_settings()
     database_path = Path(settings.database_path)
     return initialize_database(database_path)
+
+
+@lru_cache
+def get_health_probe() -> HealthProbe:
+    """Return the shared, cached database write check (#197)."""
+
+    def shared_connection_failure_seconds() -> float:
+        # Startup opens the connection; a health check never does.
+        if not get_database_connection.cache_info().currsize:
+            return 0.0
+        return get_database_connection().write_failure_seconds(RECENT_FAILURE_SECONDS)
+
+    return HealthProbe(Path(get_settings().database_path), shared_connection_failure_seconds)
 
 
 @lru_cache

@@ -31,6 +31,7 @@ from frameflow.storage import (
     DisplayRepository,
     LibraryRepository,
     LinkChangedError,
+    write_backup,
 )
 
 from .main import EXIT_CONFIG, EXIT_OK, EXIT_USAGE, CliError, Context
@@ -122,7 +123,7 @@ def rotate(args: argparse.Namespace, context: Context) -> int:
     backup = _backup_path(context.connection(), old_version)
     if backup.exists():
         raise CliError(f"backup already exists, not overwriting: {backup}")
-    _write_backup(context.connection(), backup)
+    write_backup(context.connection(), backup)
     try:
         repository.replace_links(changes, display_changes)
     except (LinkChangedError, DisplayChangedError) as exc:
@@ -164,11 +165,3 @@ def _backup_path(connection: sqlite3.Connection, old_version: int) -> Path:
     if not database_file:
         raise CliError("cannot back up an in-memory database")
     return Path(f"{database_file}.keyrot-v{old_version}.bak")
-
-
-def _write_backup(connection: sqlite3.Connection, backup: Path) -> None:
-    target = sqlite3.connect(backup)
-    try:
-        connection.backup(target)
-    finally:
-        target.close()

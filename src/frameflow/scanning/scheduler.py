@@ -1,6 +1,7 @@
 """Background scan scheduler."""
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -26,8 +27,16 @@ class SyncState:
 class ScanScheduler:
     """Trigger background scans."""
 
-    def __init__(self, scanner: PhotoScanner, sync_state: SyncState | None = None) -> None:
+    def __init__(
+        self,
+        scanner: PhotoScanner,
+        sync_state: SyncState | None = None,
+        on_failure: Callable[[], None] | None = None,
+    ) -> None:
+        """on_failure runs after a scan that raised, before the error reaches the caller."""
+
         self._scanner = scanner
+        self._on_failure = on_failure
         self._state = sync_state or SyncState()
         self._lock = threading.Lock()
 
@@ -42,6 +51,10 @@ class ScanScheduler:
         try:
             self._state.sync_running = True
             result = self._scanner.scan()
+        except BaseException:
+            if self._on_failure is not None:
+                self._on_failure()
+            raise
         finally:
             self._state.sync_running = False
             self._lock.release()

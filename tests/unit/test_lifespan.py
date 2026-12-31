@@ -386,3 +386,34 @@ def test_lifespan_starts_and_stops_the_reference_worker(
     for secret in (_TOKEN, _KEY_B64):
         assert secret not in caplog.text
     connection.close()
+
+
+# --- Shutdown closes the shared connection (ADR-0016) -----------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("scan_stopped", [True, False])
+def test_shutdown_closes_the_database_unless_a_scan_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    scan_stopped: bool,
+) -> None:
+    connection = initialize_database(tmp_path / "frameflow.db")
+    _start_with(monkeypatch, connection, None)
+    loop = MagicMock(stop=MagicMock(return_value=scan_stopped))
+    monkeypatch.setattr("frameflow.api.app.get_shared_scheduler", lambda s, c: MagicMock())
+    monkeypatch.setattr("frameflow.api.app.SyncLoop", MagicMock(return_value=loop))
+    monkeypatch.setattr(
+        "frameflow.api.app.load_settings",
+        lambda: Settings(photo_library="/fake/photos", sync_enabled=True),
+    )
+    wal = tmp_path / "frameflow.db-wal"
+
+    with TestClient(app):
+        assert wal.exists()
+
+    # Closed: the WAL is folded into the one database file.
+    assert wal.exists() is not scan_stopped
+    assert ("Database left open at shutdown" in caplog.text) is not scan_stopped
+    connection.close()

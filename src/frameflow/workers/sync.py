@@ -10,7 +10,8 @@ from frameflow.metadata import MetadataExtractor
 from frameflow.providers.local import LocalFileProvider
 from frameflow.scanning import PhotoScanner, ScanScheduler, SyncAlreadyRunningError, SyncState
 from frameflow.services import PhotoSynchronizer
-from frameflow.storage import PhotoRepository
+from frameflow.services.photo_service import write_lock
+from frameflow.storage import PhotoRepository, rollback_if_open
 
 _logger = get_logger("frameflow.workers.sync")
 
@@ -67,13 +68,19 @@ class SyncLoop:
         self._thread.start()
         _logger.info("Scheduled sync loop started (interval=%.0fs)", self._interval)
 
-    def stop(self) -> None:
-        """Signal the loop to stop and block until the thread exits."""
+    def stop(self) -> bool:
+        """Signal the loop to stop and wait up to 5 seconds for its thread.
+
+        Returns False if a scan is still running then; it ends with the process.
+        """
         self._stop_event.set()
+        stopped = True
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+            stopped = not self._thread.is_alive()
             self._thread = None
         _logger.info("Scheduled sync loop stopped")
+        return stopped
 
     def _run(self) -> None:
         while not self._stop_event.wait(timeout=self._interval):
@@ -100,6 +107,12 @@ def build_scan_scheduler(
         repository=PhotoRepository(connection),
         extractor=MetadataExtractor(),
         library_id=_LIBRARY_ID,
+        write_lock=write_lock,
     )
+
+    def release_connection() -> None:
+        with write_lock:
+            rollback_if_open(connection)
+
     scanner = PhotoScanner(provider=provider, synchronizer=synchronizer)
-    return ScanScheduler(scanner=scanner, sync_state=_sync_state)
+    return ScanScheduler(scanner=scanner, sync_state=_sync_state, on_failure=release_connection)

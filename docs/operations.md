@@ -269,7 +269,7 @@ token (ADR-0011): the admin token as `Authorization: Bearer <token>`, or a displ
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Returns `{"status": "ok"}`. Always succeeds while the process is alive. |
+| `GET` | `/health` | Returns `{"status": "ok"}` when the database can take a write, else `503` with `{"status": "unavailable"}`. Also `503` when every write on the server's own connection has failed for at least 60 seconds, the latest within 300 seconds; one successful write clears it. The result is cached for 5 seconds; the reason is only in the log (`Health: the database cannot save changes`). |
 
 ### System
 
@@ -414,6 +414,19 @@ Back up the database file while FrameFlow is stopped, or use SQLite's online bac
 (`sqlite3 frameflow.db ".backup backup.db"`). The database is the only stateful artifact —
 original photo files live in the library directory you control.
 
+The database runs in SQLite's WAL mode (ADR-0016), so while FrameFlow runs, recent changes are
+in `frameflow.db-wal` next to `frameflow.db`:
+
+- **Never copy `frameflow.db` alone while FrameFlow runs.** Use the backup API, which
+  includes those changes.
+- A clean stop folds them into `frameflow.db` and removes `-wal` and `-shm`. If they are still
+  there after a stop (a crash, or a scan that was still running), keep them with
+  `frameflow.db`: they hold saved data.
+- Do not open the file from the Mac while a container has it open (the development
+  `docker-compose.yml` bind-mounts `./data`). WAL needs memory shared by every process that
+  uses the file, and a container does not share it with the host. Run `sqlite3` or Python
+  inside the container instead.
+
 ### Migrations and rollback
 
 Migrations run automatically at startup and are forward-only. Before the first migration step
@@ -439,9 +452,14 @@ To roll back after an upgrade:
 2. Replace the database with the backup, keeping the upgraded file in case you need it:
 
    ```bash
-   mv data/frameflow.db data/frameflow.db.v11
+   for s in "" -wal -shm -journal; do
+     [ ! -e "data/frameflow.db$s" ] || mv "data/frameflow.db$s" "data/frameflow.db.v11$s"
+   done
    cp data/frameflow.db.v10.bak data/frameflow.db
    ```
+
+   The loop moves the `-wal`, `-shm` and `-journal` files too. One left behind belongs to the
+   old database, and SQLite could apply it to the restored one and corrupt it.
 
 3. Start the previous image or release.
 

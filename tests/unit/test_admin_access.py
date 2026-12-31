@@ -337,6 +337,7 @@ def _clear_admin_caches() -> None:
         cached.cache_clear()
 
 
+@pytest.mark.usefixtures("default_database")
 @pytest.mark.parametrize("missing", [*SETTING_NAMES, "all"])
 def test_admin_404_when_any_setting_missing(
     admin_page: Any, client: TestClient, monkeypatch: pytest.MonkeyPatch, missing: str
@@ -354,6 +355,7 @@ def test_admin_404_when_any_setting_missing(
     assert client.get("/health").status_code == 200
 
 
+@pytest.mark.usefixtures("default_database")
 @pytest.mark.parametrize(
     ("name", "value"),
     [

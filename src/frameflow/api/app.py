@@ -31,6 +31,7 @@ from frameflow.config.loader import PUBLIC_BASE_URL
 from frameflow.infrastructure.logging import configure_logging, get_logger
 from frameflow.security.link_crypto import cipher_from_key
 from frameflow.security.stored_links import verify_stored_links
+from frameflow.services.photo_service import write_lock
 from frameflow.services.reference_fetch import get_apple_pause
 from frameflow.storage import ApplePauseStore, LibraryRepository
 from frameflow.workers import (
@@ -181,8 +182,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         fetcher = get_reference_fetcher() if get_reference_fetcher.cache_info().currsize else None
         if fetcher is not None:
             fetcher.close()
-        if sync_loop is not None:
-            sync_loop.stop()
+        scan_stopped = sync_loop.stop() if sync_loop is not None else True
+        # Closing the last connection moves the WAL into the database file, so a stopped
+        # container leaves one self-contained file (ADR-0016). Not under a scan that is
+        # still reading: SQLite then recovers the WAL at the next start.
+        if scan_stopped:
+            with write_lock:
+                connection.close()
+        else:
+            _logger.warning("Database left open at shutdown: a scan is still running")
 
 
 def create_app() -> FastAPI:
