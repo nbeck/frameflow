@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Page data for /admin. Builds plain rows for the templates; never passes a secret value."""
 
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from pydantic import SecretStr
 
-from frameflow.api.admin.timefmt import format_duration, format_time
+from frameflow.api.admin.timefmt import display_zone, format_duration, format_time
 from frameflow.api.schemas import LibrarySummary
 from frameflow.config import (
     ConfigurationError,
@@ -179,6 +180,12 @@ def _public_base_url_value(settings: Settings) -> str:
 # DisplayRow.token_sha256 are read here at most as "is it set"; they never reach a view row.
 
 NOT_SEEN_AFTER = timedelta(hours=24)
+# "No photo served in 1 hour" (#197): how long without a photo, and how long before this
+# time of day yesterday a photo still shows that the display is normally on now.
+NOT_SERVED_AFTER = timedelta(hours=1)
+SAME_TIME_WINDOW = timedelta(minutes=30)
+CANNOT_SAVE = "Database can't save changes. Photos may stop being served; restart FrameFlow."
+STATUS_UNAVAILABLE = "Status unavailable: database busy"
 NEVER = "never"
 DASH = "—"
 SOURCE_TABLE = "displays table"
@@ -234,6 +241,7 @@ class Overview:
     libraries: tuple[LibraryView, ...]
     display_counts: tuple[DisplayCount, ...]
     not_seen: tuple[DisplayView, ...]
+    readable: bool = True
 
 
 @dataclass(frozen=True)
@@ -356,12 +364,51 @@ def display_counts(displays: tuple[DisplayView, ...]) -> dict[str, int]:
     return counts
 
 
+def same_time_yesterday(now: datetime) -> tuple[datetime, datetime]:
+    """The window that ends at this time of day yesterday, on the operator's clock (TZ).
+
+    It never looks past this time of day: a sleeping screen would then be flagged before its
+    usual wake time. Screens sleep by the clock, so on the day the clocks change the window
+    ends 23 or 25 hours ago.
+    """
+
+    yesterday = (now.astimezone(display_zone()) - timedelta(days=1)).astimezone(UTC)
+    return yesterday - SAME_TIME_WINDOW, yesterday
+
+
+def stopped_displays(
+    display_ids: Iterable[str],
+    last_seen: dict[str, datetime],
+    served_yesterday: Collection[str],
+    now: datetime,
+) -> tuple[str, ...]:
+    """The displays that normally show photos at this time of day but have stopped (#197).
+
+    Served in the last 24 h, not in the last hour, and served just before this time yesterday.
+    An idle display fails the first test and a screen asleep for the night fails the last.
+    """
+
+    def stopped(display_id: str) -> bool:
+        seen = last_seen.get(display_id)
+        if seen is None or display_id not in served_yesterday:
+            return False
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        return NOT_SERVED_AFTER < now - seen <= NOT_SEEN_AFTER
+
+    return tuple(display_id for display_id in display_ids if stopped(display_id))
+
+
 def attention_items(
     libraries: tuple[LibraryView, ...],
     paused_until: datetime | None,
     displays: tuple[DisplayView, ...],
     failure_count: int,
     now: datetime,
+    *,
+    can_save: bool = True,
+    readable: bool = True,
+    stopped: tuple[str, ...] = (),
 ) -> tuple[AttentionItem, ...]:
     """The Overview's list, in a fixed order. Empty when nothing needs attention."""
 
@@ -369,7 +416,10 @@ def attention_items(
         return f"/admin/libraries/{view.id}"
 
     held = [view for view in libraries if view.status_detail == ANOMALY]
-    items = [
+    items = [] if can_save else [AttentionItem(CANNOT_SAVE)]
+    if not readable:
+        items.append(AttentionItem(STATUS_UNAVAILABLE))
+    items += [
         AttentionItem(
             f"Sync held for {view.name}: the removal guard stopped it.", library_href(view)
         )
@@ -391,6 +441,12 @@ def attention_items(
             items.append(
                 AttentionItem(f"Display {display.id}: {seen}", f"/admin/displays/{display.id}")
             )
+    items += [
+        AttentionItem(
+            f"Display {display_id}: no photo served in 1 hour", f"/admin/displays/{display_id}"
+        )
+        for display_id in stopped
+    ]
     if failure_count > 0:
         noun = "photo" if failure_count == 1 else "photos"
         items.append(AttentionItem(f"{failure_count} {noun} can't be decoded."))
@@ -403,7 +459,14 @@ def overview(
     paused_until: datetime | None,
     failure_count: int,
     now: datetime,
+    *,
+    can_save: bool = True,
+    readable: bool = True,
+    stopped: tuple[str, ...] = (),
 ) -> Overview:
+    """The Overview page. readable is False when the database could not be read: the libraries
+    and displays are then empty, and the page leaves their tables out."""
+
     counts = tuple(
         DisplayCount(
             library_id=view.id,
@@ -414,10 +477,20 @@ def overview(
         for view in libraries
     )
     return Overview(
-        attention=attention_items(libraries, paused_until, displays, failure_count, now),
+        attention=attention_items(
+            libraries,
+            paused_until,
+            displays,
+            failure_count,
+            now,
+            can_save=can_save,
+            readable=readable,
+            stopped=stopped,
+        ),
         libraries=libraries,
         display_counts=counts,
         not_seen=tuple(display for display in displays if display.not_seen),
+        readable=readable,
     )
 
 

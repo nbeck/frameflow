@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 import traceback
+from contextlib import closing
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -31,7 +32,9 @@ from frameflow.api.admin.pages import (
     library_detail,
     library_views,
     overview,
+    same_time_yesterday,
     settings_groups,
+    stopped_displays,
 )
 from frameflow.api.admin.security import AdminHeadersMiddleware, csrf_token, verify_csrf
 from frameflow.api.admin.timefmt import format_duration, format_time
@@ -43,6 +46,7 @@ from frameflow.api.dependencies import (
     get_display_failures,
     get_display_image_cache,
     get_display_repository,
+    get_health_probe,
     get_history_repository,
     get_library_repository,
     get_reference_sync_state,
@@ -70,6 +74,7 @@ from frameflow.services.displays import (
     remove_display,
     stored_token,
 )
+from frameflow.services.health_probe import HealthProbe
 from frameflow.services.libraries import (
     DISPLAY_ID_RULE,
     NAME_RULE,
@@ -88,10 +93,17 @@ from frameflow.services.photo_service import write_lock
 from frameflow.services.reference_fetch import ApplePause, get_apple_pause
 from frameflow.services.request_budget import RequestBudget
 from frameflow.services.status import library_summaries
-from frameflow.storage import DEFAULT_LIBRARY_ID, DisplayRepository, LibraryRepository
+from frameflow.storage import (
+    DEFAULT_LIBRARY_ID,
+    DisplayRepository,
+    LibraryRepository,
+    open_read_only,
+)
 from frameflow.storage.displays import DisplayRow
 from frameflow.storage.schema import SCHEMA_VERSION
 from frameflow.workers.reference_sync import ReferenceSyncState
+
+_audit_logger = get_logger("frameflow.api.admin")
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_CACHE_CONTROL = "private, max-age=604800"
@@ -190,12 +202,14 @@ class PageData:
         self.cache = cache
         self.reference_sync = reference_sync
         self.library_rows = libraries.list()
+        self.display_rows = displays.list()
+        self.last_seen = history.last_seen_by_client()
         # Environment display ids only: the tokens stay in AuthConfig.
         self.displays = display_views(
-            displays.list(),
+            self.display_rows,
             sorted(auth.display_tokens),
             self.library_rows,
-            history.last_seen_by_client(),
+            self.last_seen,
             self.now,
         )
         self.libraries = library_views(
@@ -209,19 +223,74 @@ class PageData:
     def served_since(self, display_id: str, since: datetime) -> int:
         return self._history.count_since(display_id, since)
 
+    def stopped_displays(self) -> tuple[str, ...]:
+        """Table displays only: an environment display never gets this warning (#197)."""
+
+        return stopped_displays(
+            (row.display_id for row in self.display_rows),
+            self.last_seen,
+            self._history.served_between(*same_time_yesterday(self.now)),
+            self.now,
+        )
+
 
 Data = Annotated[PageData, Depends()]
+
+
+def read_overview(
+    settings: Annotated[Settings, Depends(get_settings)],
+    auth: Annotated[AuthConfig, Depends(get_auth_config)],
+    reference_sync: Annotated[ReferenceSyncState, Depends(get_reference_sync_state)],
+    budget: Annotated[RequestBudget, Depends(get_request_budget)],
+    pause: Annotated[ApplePause, Depends(get_apple_pause)],
+    cache: Annotated[DisplayImageCache, Depends(get_display_image_cache)],
+) -> tuple[PageData, tuple[str, ...]] | None:
+    """The Overview's data and its stopped displays, or None if the database can't be read.
+
+    Read on its own read-only connection, never the shared one: the page that reports a stuck
+    database must load while it is stuck, and must not show a stuck connection's old data.
+    """
+
+    try:
+        with closing(open_read_only(Path(settings.database_path))) as connection:
+            data = PageData(
+                LibraryRepository(connection),
+                DisplayRepository(connection),
+                RotationHistoryRepository(connection),
+                auth,
+                reference_sync,
+                budget,
+                pause,
+                cache,
+            )
+            return data, data.stopped_displays()
+    except sqlite3.Error as exc:
+        _audit_logger.warning(
+            "admin overview: the database could not be read (%s)",
+            getattr(exc, "sqlite_errorname", type(exc).__name__),
+        )
+        return None
 
 
 @router.get("")
 def admin_overview(
     request: Request,
     identity: Identity,
-    data: Data,
+    read: Annotated[tuple[PageData, tuple[str, ...]] | None, Depends(read_overview)],
+    probe: Annotated[HealthProbe, Depends(get_health_probe)],
+    pause: Annotated[ApplePause, Depends(get_apple_pause)],
     failures: Annotated[DisplayFailures, Depends(get_display_failures)],
 ) -> Response:
+    data, stopped = read if read is not None else (None, ())
     page = overview(
-        data.libraries, data.displays, data.pause.ends_at(), len(failures.snapshot()), data.now
+        data.libraries if data else (),
+        data.displays if data else (),
+        pause.ends_at(),
+        len(failures.snapshot()),
+        data.now if data else datetime.now(UTC),
+        can_save=probe.writable(),
+        readable=data is not None,
+        stopped=stopped,
     )
     return _render(request, identity, "overview.html", "overview", page=page)
 
@@ -300,7 +369,6 @@ def admin_displays(
 #
 # Declared before /displays/{display_id} so /displays/new is never read as a display ID.
 
-_audit_logger = get_logger("frameflow.api.admin")
 # A Host header good enough to build a URL from; anything else gets the placeholder.
 _HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 PLACEHOLDER_BASE = "https://<your-host>"

@@ -21,6 +21,9 @@ The format is based on Keep a Changelog. FrameFlow follows Semantic Versioning s
   provider `ss`; the owner no longer has to upgrade the album. Every poll lists the album
   in full with one request. Videos are skipped. A library keeps its provider: `set-link` refuses a link of the other
   form. No schema change.
+- The admin page's Overview warns when the database can't save changes (the same checks as
+  `/health`), and when a display that normally shows photos at this time of day has had none
+  for 1 hour (issue #197). The page also loads while the database is locked.
 
 ### Changed
 

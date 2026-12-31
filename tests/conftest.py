@@ -496,10 +496,13 @@ class AdminData:
 
 
 @pytest.fixture
-def admin_data(tmp_path: Path) -> Iterator[AdminData]:
-    """Seed one database and point the admin page's repositories at it."""
+def admin_data(default_database: sqlite3.Connection) -> Iterator[AdminData]:
+    """Seed the default database and point the admin page's repositories at it.
 
-    connection = initialize_database(tmp_path / "admin-pages.db")
+    The Overview opens the settings' database path itself (#197), so it must be this one.
+    """
+
+    connection = default_database
     data = AdminData(connection)
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         get_library_repository: lambda: data.libraries,
@@ -515,4 +518,3 @@ def admin_data(tmp_path: Path) -> Iterator[AdminData]:
             app.dependency_overrides.pop(key, None)
         else:
             app.dependency_overrides[key] = previous
-    connection.close()
